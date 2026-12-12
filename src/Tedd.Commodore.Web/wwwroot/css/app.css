@@ -242,6 +242,11 @@ select { padding: 0.15rem 0.3rem; }
 
 .roms .romgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0.6rem 1.2rem; margin: 0.6rem 0; }
 .roms .romgrid label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
+@media (max-width: 420px) {
+    .grid, .grid.two, .roms .romgrid { grid-template-columns: minmax(0, 1fr); }
+    .card, .romgrid label, .romgrid input { min-width: 0; overflow-wrap: anywhere; }
+    .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+}
 .roms .row { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; margin: 0.6rem 0; }
 
 /* ---------- boot screen (before Blazor starts) */

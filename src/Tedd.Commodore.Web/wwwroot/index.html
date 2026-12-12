@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-project-theme="dark">
 
 <head>
     <meta charset="utf-8" />
+    <script src="https://tedd.no/shared/project.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Tedd.CommodoreEmulator - a cycle-exact Commodore 64 and Commodore 128 emulator written in C#, running in your browser via Blazor WebAssembly." />
     <meta name="theme-color" content="#101418" />
@@ -43,6 +44,7 @@
             if (p) history.replaceState(null, "", document.baseURI.replace(/\/$/, "") + p + location.hash);
         })();
     </script>
+    <link rel="stylesheet" href="https://tedd.no/shared/project.css" />
 </head>
 
 <body>
