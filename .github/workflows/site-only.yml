@@ -1,0 +1,48 @@
+name: Publish website only
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  web:
+    name: Web (Blazor WebAssembly) to GitHub Pages
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Install wasm-tools workload
+        run: dotnet workload install wasm-tools --skip-manifest-update || dotnet workload install wasm-tools
+      - name: Fetch OpenROMs (free ROM set for the online demo)
+        run: |
+          chmod +x tools/fetch-openroms.sh
+          ./tools/fetch-openroms.sh
+      - name: Publish
+        run: dotnet publish src/Tedd.Commodore.Web/Tedd.Commodore.Web.csproj -c Release -o publish/web
+      - name: Prepare for GitHub Pages
+        run: |
+          WWW=publish/web/wwwroot
+          # The site lives under https://<user>.github.io/<repo>/ so the base href must be the repo path.
+          REPO="${GITHUB_REPOSITORY#*/}"
+          sed -i "s|<base href=\"/\" */>|<base href=\"/$REPO/\" />|" "$WWW/index.html"
+          if [ -f "$WWW/404.html" ]; then sed -i "s|<base href=\"/\" */>|<base href=\"/$REPO/\" />|" "$WWW/404.html"; fi
+          touch "$WWW/.nojekyll"
+          ls -la "$WWW"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: publish/web/wwwroot
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
