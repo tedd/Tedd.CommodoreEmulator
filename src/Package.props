@@ -3,7 +3,8 @@
   <!--
     NuGet package settings shared by the libraries and tools that are published as packages:
     Tedd.Commodore.Emulator, Tedd.Commodore.Hosting, Tedd.Commodore.Embedding,
-    Tedd.Commodore.Assembler and Tedd.Commodore.Assembler.Cli (each imports this file; the front-ends and tests do not).
+    Tedd.Commodore.Assembler, Tedd.Commodore.Assembler.Cli,
+    Tedd.Commodore.C128Compiler and Tedd.Commodore.C128Compiler.Cli (each imports this file; the front-ends and tests do not).
 
     Version: VersionPrefix carries major.minor. The Library workflow replaces the patch number with the number of
     commits in the history of the commit it builds, so every commit gets its own, increasing version and the same

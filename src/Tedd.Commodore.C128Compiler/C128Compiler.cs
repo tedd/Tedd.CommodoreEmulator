@@ -13,6 +13,18 @@ namespace Tedd.Commodore.C128Compiler;
 public static class C128Compiler
 {
     /// <summary>
+    /// Compiles a C128C source file from disk.
+    /// </summary>
+    public static CompilerResult CompileFile(string filePath, CompilerOptions? options = null)
+    {
+        if (filePath is null) throw new System.ArgumentNullException(nameof(filePath));
+        string fullPath = System.IO.Path.GetFullPath(filePath);
+        string source = System.IO.File.ReadAllText(fullPath);
+        options ??= new CompilerOptions { SourceName = fullPath };
+        return Compile(source, options);
+    }
+
+    /// <summary>
     /// Compiles <paramref name="source"/> with the specified <paramref name="options"/> (or C128 defaults).
     /// </summary>
     public static CompilerResult Compile(string source, CompilerOptions? options = null)

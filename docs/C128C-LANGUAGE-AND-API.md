@@ -220,8 +220,18 @@ All hardware intrinsics compile **directly inline** to the minimal 6502/6510/850
 
 | Function | Description | Hardware Effect |
 |---|---|---|
-| `byte peek(ushort addr)` | Read memory byte | `LDA addr` (or `(zp),Y`) |
-| `void poke(ushort addr, byte val)` | Write memory byte | `STA addr` (or `(zp),Y`) |
+| `byte peek(ushort addr)` | Read memory byte (`$0000–$FFFF`) | `LDA addr` (or `(zp),Y`) |
+| `void poke(ushort addr, byte val)` | Write memory byte (`$0000–$FFFF`) | `STA addr` (or `(zp),Y`) |
+| `ushort peek16(ushort addr)` | Read 16-bit little-endian word (`$0000–$FFFF`) | `LDA addr; LDX addr+1` |
+| `void poke16(ushort addr, ushort val)` | Write 16-bit little-endian word (`$0000–$FFFF`) | `STA addr; STX addr+1` |
+| `void memset(ushort dst, byte val, ushort count)` | Fill `count` bytes anywhere in `$0000–$FFFF` | Fast page-loop fill |
+| `void memcpy(ushort dst, ushort src, ushort count)` | Copy `count` bytes anywhere in `$0000–$FFFF` | Fast page-loop copy |
+| `byte peek_bank(byte bank, ushort addr)` | Read any byte across all **128KB** (Bank 0 or 1) *(C128 only)* | Atomic `PHP/SEI`, `$FF00` `$3F`/`$7F`, read, restore |
+| `void poke_bank(byte bank, ushort addr, byte val)` | Write any byte across all **128KB** (Bank 0 or 1) *(C128 only)* | Atomic `PHP/SEI`, `$FF00` `$3F`/`$7F`, write, restore |
+| `ushort peek16_bank(byte bank, ushort addr)` | Read 16-bit word from Bank 0 or 1 *(C128 only)* | Atomic banked 16-bit read |
+| `void poke16_bank(byte bank, ushort addr, ushort val)` | Write 16-bit word to Bank 0 or 1 *(C128 only)* | Atomic banked 16-bit write |
+| `byte peek_ram(ushort addr)` | Read underlying 64KB RAM under BASIC/I/O/KERNAL *(C64 only)* | Atomic `PHP/SEI`, `$01 = $30`, read, restore |
+| `void poke_ram(ushort addr, byte val)` | Write underlying 64KB RAM under BASIC/I/O/KERNAL *(C64 only)* | Atomic `PHP/SEI`, `$01 = $30`, write, restore |
 | `void set_bank(byte cfg)` | Target-aware bank switch | `STA $FF00` (C128) / `STA $01` (C64) |
 | `void c64_set_pla(byte cfg)` | C64 6510 PLA bank config *(C64 only)* | `STA $01` |
 | `void c128_set_ram_bank(byte bank)` | C128 RAM bank 0 or 1 *(C128 only)* | `STA $FF00` (`$3E` / `$7E`) |
@@ -449,3 +459,19 @@ CompilerResult result = C128Compiler.Compile(source, options);
 //                            PeepholeOptimizations, TailCallsOptimized, HardwareEventsCompiled, ...)
 // result.Diagnostics      -> IReadOnlyList<CompilerDiagnostic>
 ```
+
+---
+
+## 9. Command-Line Compiler (`c128c`) & NuGet Packages
+
+Both the library (`Tedd.Commodore.C128Compiler`) and the .NET CLI tool (`Tedd.Commodore.C128Compiler.Cli`, command `c128c`) are packaged as NuGet packages:
+
+```bash
+# Install CLI tool
+dotnet tool install -g Tedd.Commodore.C128Compiler.Cli
+
+# Compile for C128 (default) or C64
+c128c game.c128 -o game.prg
+c128c game.c128 -t c64 -p fast -D DEBUG=0 -o game.prg -l game.lst -s game.sym --vice-labels game.vs -v
+```
+

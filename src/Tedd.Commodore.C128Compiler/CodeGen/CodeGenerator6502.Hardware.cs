@@ -16,6 +16,183 @@ internal sealed partial class CodeGenerator6502
     {
         switch (name)
         {
+            // ----- Full-Memory Raw Access (64KB & 128KB banked) -----
+            case "peek16":
+                if (TryConst(args[0], out long p16a))
+                {
+                    int a = (int)(p16a & 0xFFFF);
+                    Emit(new AsmInstr(AsmOp.LDA, AsmMode.Absolute, a, isVolatile: true));
+                    Emit(new AsmInstr(AsmOp.LDX, AsmMode.Absolute, (a + 1) & 0xFFFF, isVolatile: true));
+                }
+                else
+                {
+                    EmitExpr(args[0], C128Type.U16);
+                    EmitIndirectLoadFromAX(C128Type.U16.WithQualifiers(false, true));
+                }
+                return;
+
+            case "poke16":
+                if (TryConst(args[0], out long po16a))
+                {
+                    int a = (int)(po16a & 0xFFFF);
+                    EmitExpr(args[1], C128Type.U16);
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, a, isVolatile: true));
+                    Emit(new AsmInstr(AsmOp.STX, AsmMode.Absolute, (a + 1) & 0xFFFF, isVolatile: true));
+                }
+                else
+                {
+                    EmitExpr(args[0], C128Type.U16);
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr0L));
+                    Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr0H));
+                    EmitExpr(args[1], C128Type.U16);
+                    Emit(new AsmInstr(AsmOp.LDY, AsmMode.Immediate, 0));
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                    Emit(new AsmInstr(AsmOp.TXA));
+                    Emit(new AsmInstr(AsmOp.INY));
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                }
+                return;
+
+            case "memset":
+            {
+                // memset(dst, value, count) -> full 64KB memory fill
+                EmitExpr(args[0], C128Type.U16);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr0L));
+                Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr0H));
+                EmitExpr(args[1], C128Type.U8);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp0));
+                EmitExpr(args[2], C128Type.U16);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpR0L));
+                Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpR0H));
+
+                string pageLoop = NewLabel("mset_pg");
+                string tailCheck = NewLabel("mset_tc");
+                string tailLoop = NewLabel("mset_tl");
+                string done = NewLabel("mset_done");
+
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp0));
+                Emit(new AsmInstr(AsmOp.LDY, AsmMode.Immediate, 0));
+                Emit(new AsmInstr(AsmOp.LDX, AsmMode.ZeroPage, _zpR0H));
+                Emit(new AsmInstr(AsmOp.BEQ, AsmMode.Relative, label: tailCheck));
+                Emit(new AsmLabel(pageLoop));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.INY));
+                Emit(new AsmInstr(AsmOp.BNE, AsmMode.Relative, label: pageLoop));
+                Emit(new AsmInstr(AsmOp.INC, AsmMode.ZeroPage, _zpPtr0H));
+                Emit(new AsmInstr(AsmOp.DEX));
+                Emit(new AsmInstr(AsmOp.BNE, AsmMode.Relative, label: pageLoop));
+                Emit(new AsmLabel(tailCheck));
+                Emit(new AsmInstr(AsmOp.LDX, AsmMode.ZeroPage, _zpR0L));
+                Emit(new AsmInstr(AsmOp.BEQ, AsmMode.Relative, label: done));
+                Emit(new AsmLabel(tailLoop));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.INY));
+                Emit(new AsmInstr(AsmOp.DEX));
+                Emit(new AsmInstr(AsmOp.BNE, AsmMode.Relative, label: tailLoop));
+                Emit(new AsmLabel(done));
+                return;
+            }
+
+            case "memcpy":
+            {
+                // memcpy(dst, src, count) -> full 64KB memory copy
+                EmitExpr(args[0], C128Type.U16);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr0L));
+                Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr0H));
+                EmitExpr(args[1], C128Type.U16);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr1L));
+                Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr1H));
+                EmitExpr(args[2], C128Type.U16);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpR0L));
+                Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpR0H));
+
+                string pageLoop = NewLabel("mcpy_pg");
+                string tailCheck = NewLabel("mcpy_tc");
+                string tailLoop = NewLabel("mcpy_tl");
+                string done = NewLabel("mcpy_done");
+
+                Emit(new AsmInstr(AsmOp.LDY, AsmMode.Immediate, 0));
+                Emit(new AsmInstr(AsmOp.LDX, AsmMode.ZeroPage, _zpR0H));
+                Emit(new AsmInstr(AsmOp.BEQ, AsmMode.Relative, label: tailCheck));
+                Emit(new AsmLabel(pageLoop));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.IndirectY, _zpPtr1L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.INY));
+                Emit(new AsmInstr(AsmOp.BNE, AsmMode.Relative, label: pageLoop));
+                Emit(new AsmInstr(AsmOp.INC, AsmMode.ZeroPage, _zpPtr1H));
+                Emit(new AsmInstr(AsmOp.INC, AsmMode.ZeroPage, _zpPtr0H));
+                Emit(new AsmInstr(AsmOp.DEX));
+                Emit(new AsmInstr(AsmOp.BNE, AsmMode.Relative, label: pageLoop));
+                Emit(new AsmLabel(tailCheck));
+                Emit(new AsmInstr(AsmOp.LDX, AsmMode.ZeroPage, _zpR0L));
+                Emit(new AsmInstr(AsmOp.BEQ, AsmMode.Relative, label: done));
+                Emit(new AsmLabel(tailLoop));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.IndirectY, _zpPtr1L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.INY));
+                Emit(new AsmInstr(AsmOp.DEX));
+                Emit(new AsmInstr(AsmOp.BNE, AsmMode.Relative, label: tailLoop));
+                Emit(new AsmLabel(done));
+                return;
+            }
+
+            case "peek_bank":
+                EmitC128BankedPeek(args[0], args[1], is16: false);
+                return;
+
+            case "peek16_bank":
+                EmitC128BankedPeek(args[0], args[1], is16: true);
+                return;
+
+            case "poke_bank":
+                EmitC128BankedPoke(args[0], args[1], args[2], is16: false);
+                return;
+
+            case "poke16_bank":
+                EmitC128BankedPoke(args[0], args[1], args[2], is16: true);
+                return;
+
+            case "peek_ram":
+                // C64 full 64KB RAM read under BASIC/I/O/KERNAL via 6510 PLA $01 = $30
+                EmitExpr(args[0], C128Type.U16);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr0L));
+                Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr0H));
+                Emit(new AsmInstr(AsmOp.PHP));
+                Emit(new AsmInstr(AsmOp.SEI));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, 0x01, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp1));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.Immediate, 0x30, comment: "C64 all-RAM"));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, 0x01, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.LDY, AsmMode.Immediate, 0));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp0));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp1));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, 0x01, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.PLP));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp0));
+                return;
+
+            case "poke_ram":
+                // C64 full 64KB RAM write under BASIC/I/O/KERNAL via 6510 PLA $01 = $30
+                EmitExpr(args[0], C128Type.U16);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr0L));
+                Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr0H));
+                EmitExpr(args[1], C128Type.U8);
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp0));
+                Emit(new AsmInstr(AsmOp.PHP));
+                Emit(new AsmInstr(AsmOp.SEI));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, 0x01, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp1));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.Immediate, 0x30, comment: "C64 all-RAM"));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, 0x01, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.LDY, AsmMode.Immediate, 0));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp0));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp1));
+                Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, 0x01, isVolatile: true));
+                Emit(new AsmInstr(AsmOp.PLP));
+                return;
+
             // ----- Bank Switching -----
             case "c128_set_ram_bank":
                 if (TryConst(args[0], out long rb))
@@ -919,6 +1096,84 @@ internal sealed partial class CodeGenerator6502
         Emit(new AsmInstr(AsmOp.DEY));
         Emit(new AsmInstr(AsmOp.BNE, AsmMode.Relative, label: loop));
         Emit(new AsmLabel(done));
+    }
+
+    private void EmitC128BankedPeek(Expr bankExpr, Expr addrExpr, bool is16)
+    {
+        EmitC128ComputeBankMmuByte(bankExpr);
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpR2L));
+        EmitExpr(addrExpr, C128Type.U16);
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr0L));
+        Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr0H));
+        Emit(new AsmInstr(AsmOp.PHP));
+        Emit(new AsmInstr(AsmOp.SEI));
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.Absolute, 0xFF00, isVolatile: true));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp1));
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpR2L));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, 0xFF00, isVolatile: true, comment: "C128 128K bank all-RAM"));
+        Emit(new AsmInstr(AsmOp.LDY, AsmMode.Immediate, 0));
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp0));
+        if (is16)
+        {
+            Emit(new AsmInstr(AsmOp.INY));
+            Emit(new AsmInstr(AsmOp.LDA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+            Emit(new AsmInstr(AsmOp.TAX));
+        }
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp1));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, 0xFF00, isVolatile: true));
+        Emit(new AsmInstr(AsmOp.PLP));
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp0));
+    }
+
+    private void EmitC128BankedPoke(Expr bankExpr, Expr addrExpr, Expr valExpr, bool is16)
+    {
+        EmitC128ComputeBankMmuByte(bankExpr);
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpR2L));
+        EmitExpr(addrExpr, C128Type.U16);
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpPtr0L));
+        Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpPtr0H));
+        EmitExpr(valExpr, is16 ? C128Type.U16 : C128Type.U8);
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp0));
+        if (is16) Emit(new AsmInstr(AsmOp.STX, AsmMode.ZeroPage, _zpR2H));
+        Emit(new AsmInstr(AsmOp.PHP));
+        Emit(new AsmInstr(AsmOp.SEI));
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.Absolute, 0xFF00, isVolatile: true));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, _zpTmp1));
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpR2L));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, 0xFF00, isVolatile: true, comment: "C128 128K bank all-RAM"));
+        Emit(new AsmInstr(AsmOp.LDY, AsmMode.Immediate, 0));
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp0));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+        if (is16)
+        {
+            Emit(new AsmInstr(AsmOp.INY));
+            Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpR2H));
+            Emit(new AsmInstr(AsmOp.STA, AsmMode.IndirectY, _zpPtr0L, isVolatile: true));
+        }
+        Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpTmp1));
+        Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, 0xFF00, isVolatile: true));
+        Emit(new AsmInstr(AsmOp.PLP));
+    }
+
+    private void EmitC128ComputeBankMmuByte(Expr bankExpr)
+    {
+        if (TryConst(bankExpr, out long b))
+        {
+            Emit(new AsmInstr(AsmOp.LDA, AsmMode.Immediate, (b & 1) != 0 ? 0x7F : 0x3F));
+        }
+        else
+        {
+            EmitExpr(bankExpr, C128Type.U8);
+            Emit(new AsmInstr(AsmOp.AND, AsmMode.Immediate, 0x01));
+            Emit(new AsmInstr(AsmOp.ASL, AsmMode.Accumulator));
+            Emit(new AsmInstr(AsmOp.ASL, AsmMode.Accumulator));
+            Emit(new AsmInstr(AsmOp.ASL, AsmMode.Accumulator));
+            Emit(new AsmInstr(AsmOp.ASL, AsmMode.Accumulator));
+            Emit(new AsmInstr(AsmOp.ASL, AsmMode.Accumulator));
+            Emit(new AsmInstr(AsmOp.ASL, AsmMode.Accumulator));
+            Emit(new AsmInstr(AsmOp.ORA, AsmMode.Immediate, 0x3F));
+        }
     }
 
     private static bool TryConst(Expr e, out long value)

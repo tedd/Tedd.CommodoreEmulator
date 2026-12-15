@@ -243,6 +243,9 @@ internal sealed class Preprocessor
         if (options.IncludeBuiltInC128Symbols)
             AddAllTargetDefines(defines, options.Target);
 
+        foreach (var kv in options.Defines)
+            defines[kv.Key] = kv.Value;
+
         string normalized = source.Replace("\r\n", "\n").Replace('\r', '\n');
         var lines = normalized.Split('\n');
         var output = new StringBuilder(normalized.Length);

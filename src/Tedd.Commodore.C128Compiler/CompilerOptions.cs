@@ -119,6 +119,11 @@ public sealed class CompilerOptions
     public bool MainReturnsWithRts { get; init; } = true;
 
     /// <summary>
+    /// Pre-defined preprocessor macros (equivalent to <c>#define NAME VALUE</c> or CLI <c>-D NAME=VALUE</c>).
+    /// </summary>
+    public System.Collections.Generic.Dictionary<string, string> Defines { get; } = new(System.StringComparer.Ordinal);
+
+    /// <summary>
     /// When true, virtual <c>on ...</c> IRQ handlers install into the RAM KERNAL vector (<c>$0314/$0315</c>) and exit with <c>RTI</c>;
     /// when false, they install directly into the hardware vector (<c>$FFFE/$FFFF</c>) for banked-out KERNAL setups.
     /// </summary>

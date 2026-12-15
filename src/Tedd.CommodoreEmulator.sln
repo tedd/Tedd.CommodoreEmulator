@@ -23,6 +23,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tedd.Commodore.Embedding", 
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.C128Compiler", "Tedd.Commodore.C128Compiler\Tedd.Commodore.C128Compiler.csproj", "{A8C12801-4E2F-4A9B-8C7D-6E5F4A3B2C1D}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.C128Compiler.Cli", "Tedd.Commodore.C128Compiler.Cli\Tedd.Commodore.C128Compiler.Cli.csproj", "{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tedd.Commodore.Assembler", "Tedd.Commodore.Assembler\Tedd.Commodore.Assembler.csproj", "{A8C14E20-6B39-4E5F-9A41-2D71E4F08B11}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tedd.Commodore.Assembler.Cli", "Tedd.Commodore.Assembler.Cli\Tedd.Commodore.Assembler.Cli.csproj", "{B9D25F31-7C4A-4F60-8B52-3E82F5019C22}"
@@ -157,6 +159,18 @@ Global
 		{A8C12801-4E2F-4A9B-8C7D-6E5F4A3B2C1D}.Release|x64.Build.0 = Release|Any CPU
 		{A8C12801-4E2F-4A9B-8C7D-6E5F4A3B2C1D}.Release|x86.ActiveCfg = Release|Any CPU
 		{A8C12801-4E2F-4A9B-8C7D-6E5F4A3B2C1D}.Release|x86.Build.0 = Release|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Debug|x64.Build.0 = Debug|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Debug|x86.Build.0 = Debug|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Release|x64.ActiveCfg = Release|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Release|x64.Build.0 = Release|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Release|x86.ActiveCfg = Release|Any CPU
+		{B9C12802-5F3A-4B0C-9D8E-7F6A5B4C3D2E}.Release|x86.Build.0 = Release|Any CPU
 		{A8C14E20-6B39-4E5F-9A41-2D71E4F08B11}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{A8C14E20-6B39-4E5F-9A41-2D71E4F08B11}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A8C14E20-6B39-4E5F-9A41-2D71E4F08B11}.Debug|x64.ActiveCfg = Debug|Any CPU

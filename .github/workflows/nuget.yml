@@ -5,6 +5,8 @@
 #   Tedd.Commodore.Embedding      raw frames and PCM for Vulkan, Avalonia and other hosts that draw the picture themselves
 #   Tedd.Commodore.Assembler      modern multi-pass C64 & C128 assembler compiler library
 #   Tedd.Commodore.Assembler.Cli  command-line C64 & C128 assembler compiler (c64asm .NET tool)
+#   Tedd.Commodore.C128Compiler   optimizing C#/Java/C-like compiler library for C128 & C64
+#   Tedd.Commodore.C128Compiler.Cli command-line C128 & C64 compiler (c128c .NET tool)
 #
 # NuGet trusted publishing: NuGet/login trades the job's GitHub OIDC token for a short-lived API key, so no key is
 # stored in the repository. The policy on nuget.org (user tedd) names this repository and this file, nuget.yml;

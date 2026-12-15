@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="..\Package.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Tedd.Commodore.C128Compiler.Cli</RootNamespace>
+    <AssemblyName>c128c</AssemblyName>
+
+    <!-- Package as a .NET global/local CLI tool on NuGet -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>c128c</ToolCommandName>
+    <PackageId>Tedd.Commodore.C128Compiler.Cli</PackageId>
+    <Description>Command-line Commodore 128 and Commodore 64 (MOS 8502/6510) C#/Java/C-like optimizing compiler (c128c). Compiles C128C source with static analysis, constant folding, selective inlining, zero-overhead hardware API, virtual hardware events, and inline assembly into PRG, BIN, assembly listings, symbol tables, and VICE labels.</Description>
+    <PackageTags>$(PackageTags);compiler;c128;c64;cli;dotnet-tool;c128c;6502;8502;prg</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- Tool packages do not need XML docs or snupkg symbols -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IncludeSymbols>false</IncludeSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Tedd.Commodore.C128Compiler\Tedd.Commodore.C128Compiler.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -98,25 +98,35 @@ internal sealed class SemanticAnalyzer
 
     private void RegisterBuiltInIntrinsics()
     {
-        // Core CPU / memory / banking
+        // Core CPU / full-memory raw access / banking
         AddIntrinsic("peek", C128Type.U8, null, ("addr", C128Type.U16));
         AddIntrinsic("poke", C128Type.Void, null, ("addr", C128Type.U16), ("value", C128Type.U8));
+        AddIntrinsic("peek16", C128Type.U16, null, ("addr", C128Type.U16));
+        AddIntrinsic("poke16", C128Type.Void, null, ("addr", C128Type.U16), ("value", C128Type.U16));
+        AddIntrinsic("memset", C128Type.Void, null, ("dst", C128Type.U16), ("value", C128Type.U8), ("count", C128Type.U16));
+        AddIntrinsic("memcpy", C128Type.Void, null, ("dst", C128Type.U16), ("src", C128Type.U16), ("count", C128Type.U16));
         AddIntrinsic("set_bank", C128Type.Void, null, ("config", C128Type.U8));
         AddIntrinsic("sei", C128Type.Void, null);
         AddIntrinsic("cli", C128Type.Void, null);
         AddIntrinsic("nop", C128Type.Void, null);
         AddIntrinsic("kernal_chrout", C128Type.Void, null, ("ch", C128Type.U8));
 
-        // C128-only hardware intrinsics
+        // C128-only hardware & full 128KB banked RAM intrinsics
         AddIntrinsic("fast_mode", C128Type.Void, TargetPlatform.C128);
         AddIntrinsic("slow_mode", C128Type.Void, TargetPlatform.C128);
         AddIntrinsic("vdc_write", C128Type.Void, TargetPlatform.C128, ("reg", C128Type.U8), ("value", C128Type.U8));
         AddIntrinsic("vdc_read", C128Type.U8, TargetPlatform.C128, ("reg", C128Type.U8));
         AddIntrinsic("c128_set_ram_bank", C128Type.Void, TargetPlatform.C128, ("bank", C128Type.U8));
         AddIntrinsic("c128_set_common_ram", C128Type.Void, TargetPlatform.C128, ("rcr", C128Type.U8));
+        AddIntrinsic("peek_bank", C128Type.U8, TargetPlatform.C128, ("bank", C128Type.U8), ("addr", C128Type.U16));
+        AddIntrinsic("poke_bank", C128Type.Void, TargetPlatform.C128, ("bank", C128Type.U8), ("addr", C128Type.U16), ("value", C128Type.U8));
+        AddIntrinsic("peek16_bank", C128Type.U16, TargetPlatform.C128, ("bank", C128Type.U8), ("addr", C128Type.U16));
+        AddIntrinsic("poke16_bank", C128Type.Void, TargetPlatform.C128, ("bank", C128Type.U8), ("addr", C128Type.U16), ("value", C128Type.U16));
 
-        // C64-only hardware intrinsics
+        // C64-only hardware & full 64KB under-ROM RAM intrinsics
         AddIntrinsic("c64_set_pla", C128Type.Void, TargetPlatform.C64, ("config", C128Type.U8));
+        AddIntrinsic("peek_ram", C128Type.U8, TargetPlatform.C64, ("addr", C128Type.U16));
+        AddIntrinsic("poke_ram", C128Type.Void, TargetPlatform.C64, ("addr", C128Type.U16), ("value", C128Type.U8));
 
         // VIC-II / VIC-IIe complete API
         AddIntrinsic("vic_set_bank", C128Type.Void, null, ("bank", C128Type.U8));
