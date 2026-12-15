@@ -1,5 +1,10 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+#if NET5_0_OR_GREATER
+using System.Numerics;
+#endif
+using System.Runtime.CompilerServices;
 
 namespace Tedd.Commodore.Emulator.Drive;
 
@@ -372,20 +377,33 @@ public sealed class GcrDisk
     {
         Span<byte> gcr = stackalloc byte[HeaderBlockLength];
         Span<byte> header = stackalloc byte[8];
-        foreach (int position in FindSyncs(track))
+        Span<int> syncScratch = stackalloc int[128];
+        int syncCount = FindSyncsSpan(track, syncScratch, out int[]? rentedSyncs);
+        try
         {
-            track.ReadBytes(position, gcr);
-            Gcr.DecodeBlock(gcr, header);
-            if (header[0] != HeaderBlockId || header[3] != trackNumber)
-                continue;
-            if (header[1] != (byte)(header[2] ^ header[3] ^ header[4] ^ header[5]))
-                continue;
-            id2 = header[4];
-            id1 = header[5];
-            return true;
+            ReadOnlySpan<int> syncs = rentedSyncs is not null
+                ? rentedSyncs.AsSpan(0, syncCount)
+                : syncScratch.Slice(0, syncCount);
+            for (int i = 0; i < syncs.Length; i++)
+            {
+                track.ReadBytes(syncs[i], gcr);
+                Gcr.DecodeBlock(gcr, header);
+                if (header[0] != HeaderBlockId || header[3] != trackNumber)
+                    continue;
+                if (header[1] != (byte)(header[2] ^ header[3] ^ header[4] ^ header[5]))
+                    continue;
+                id2 = header[4];
+                id1 = header[5];
+                return true;
+            }
+            id1 = id2 = 0;
+            return false;
         }
-        id1 = id2 = 0;
-        return false;
+        finally
+        {
+            if (rentedSyncs is not null)
+                ArrayPool<int>.Shared.Return(rentedSyncs);
+        }
     }
 
     /// <summary>
@@ -397,32 +415,157 @@ public sealed class GcrDisk
     public static List<int> FindSyncs(GcrTrack track)
     {
         if (track is null) throw new ArgumentNullException(nameof(track));
-        int n = track.BitLength;
-        var result = new List<int>();
-        var seen = new bool[n];
-        int run = 0;
-        // Two revolutions: the second pass catches a run that straddles the origin (the run counter is not
-        // reset at the wrap), the "seen" set removes the duplicates.
-        for (int i = 0; i < 2 * n; i++)
+        Span<int> scratch = stackalloc int[128];
+        int count = FindSyncsSpan(track, scratch, out int[]? rented);
+        try
         {
-            if (track.ReadBit(i) != 0)
+            var result = new List<int>(count);
+            ReadOnlySpan<int> syncs = rented is not null
+                ? rented.AsSpan(0, count)
+                : scratch.Slice(0, count);
+            for (int i = 0; i < syncs.Length; i++)
+                result.Add(syncs[i]);
+            return result;
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<int>.Shared.Return(rented);
+        }
+    }
+
+    private static int FindSyncsSpan(GcrTrack track, Span<int> initialBuffer, out int[]? rented)
+    {
+        rented = null;
+        int n = track.BitLength;
+        byte[] data = track.Data;
+
+        // Count consecutive 1 bits ending at bit n - 1 so a single forward pass 0..n-1 detects
+        // origin-straddling SYNC runs in ascending bit order without a second pass or seen[] bitmap.
+        int run = CountTailOnes(data, n);
+        if (run >= n)
+            return 0;
+
+        Span<int> dst = initialBuffer;
+        int count = 0;
+        int fullBytes = n >> 3;
+        for (int byteIdx = 0; byteIdx < fullBytes; byteIdx++)
+        {
+            byte b = data[byteIdx];
+            if (b == 0xFF)
             {
-                run++;
+                run += 8;
                 continue;
             }
-            if (run >= SyncBits)
+            if (run >= SyncBits - 7)
             {
-                int position = i % n;
-                if (!seen[position])
+                int lead = CountLeadingOnesByte(b);
+                if (run + lead >= SyncBits)
                 {
-                    seen[position] = true;
-                    result.Add(position);
+                    if (count == dst.Length)
+                        dst = rented = GrowSyncBuffer(dst, rented, n);
+                    dst[count++] = (byteIdx << 3) + lead;
                 }
             }
-            run = 0;
+            run = CountTrailingOnesByte(b);
         }
-        result.Sort();
-        return result;
+
+        int remBits = n & 7;
+        if (remBits != 0)
+        {
+            byte last = data[fullBytes];
+            int basePos = fullBytes << 3;
+            for (int bit = 0; bit < remBits; bit++)
+            {
+                if (((last >> (7 - bit)) & 1) != 0)
+                {
+                    run++;
+                }
+                else
+                {
+                    if (run >= SyncBits)
+                    {
+                        if (count == dst.Length)
+                            dst = rented = GrowSyncBuffer(dst, rented, n);
+                        dst[count++] = basePos + bit;
+                    }
+                    run = 0;
+                }
+            }
+        }
+
+        return count;
+    }
+
+    private static int CountTailOnes(byte[] data, int bitLength)
+    {
+        int tail = 0;
+        int fullBytes = bitLength >> 3;
+        int remBits = bitLength & 7;
+        if (remBits != 0)
+        {
+            byte last = data[fullBytes];
+            for (int bit = remBits - 1; bit >= 0; bit--)
+            {
+                if (((last >> (7 - bit)) & 1) == 0)
+                    return tail;
+                tail++;
+            }
+        }
+
+        for (int idx = fullBytes - 1; idx >= 0; idx--)
+        {
+            byte v = data[idx];
+            if (v != 0xFF)
+                return tail + CountTrailingOnesByte(v);
+            tail += 8;
+        }
+
+        return tail;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CountLeadingOnesByte(byte b)
+    {
+#if NET5_0_OR_GREATER
+        return BitOperations.LeadingZeroCount((uint)(byte)~b) - 24;
+#else
+        int count = 0;
+        while ((b & 0x80) != 0)
+        {
+            count++;
+            b <<= 1;
+        }
+        return count;
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CountTrailingOnesByte(byte b)
+    {
+#if NET5_0_OR_GREATER
+        return BitOperations.TrailingZeroCount(~(uint)b);
+#else
+        int count = 0;
+        while ((b & 1) != 0)
+        {
+            count++;
+            b >>= 1;
+        }
+        return count;
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int[] GrowSyncBuffer(scoped ReadOnlySpan<int> current, int[]? rented, int bitLength)
+    {
+        int maxPossible = bitLength / (SyncBits + 1) + 1;
+        int nextLen = Math.Min(Math.Max(current.Length * 2, 256), Math.Max(maxPossible, current.Length + 1));
+        int[] next = ArrayPool<int>.Shared.Rent(nextLen);
+        current.CopyTo(next);
+        if (rented is not null)
+            ArrayPool<int>.Shared.Return(rented);
+        return next;
     }
 
     /// <summary>
@@ -445,92 +588,106 @@ public sealed class GcrDisk
             throw new ArgumentException($"Track {trackNumber} needs {sectors} error bytes.", nameof(errorCodes));
         sectorData.Clear();
 
-        var syncs = FindSyncs(track);
-        if (syncs.Count == 0)
+        Span<int> syncScratch = stackalloc int[128];
+        int syncCount = FindSyncsSpan(track, syncScratch, out int[]? rentedSyncs);
+        try
         {
-            errorCodes.Fill(D64ErrorCode.NoSync);
-            return;
-        }
-
-        Span<byte> gcr = stackalloc byte[DataBlockLength];
-        Span<byte> plain = stackalloc byte[260];
-        Span<bool> headerFound = stackalloc bool[sectors];
-        Span<bool> dataFound = stackalloc bool[sectors];
-        errorCodes.Fill(D64ErrorCode.Ok);
-
-        int n = track.BitLength;
-        int pendingSector = -1;
-        int pendingPosition = 0;
-        // Two passes over the SYNC list so a header at the end of the track finds its data block at the start.
-        for (int i = 0; i < syncs.Count * 2; i++)
-        {
-            int position = syncs[i % syncs.Count];
-            track.ReadBytes(position, gcr.Slice(0, HeaderBlockLength));
-            Gcr.DecodeBlock(gcr.Slice(0, HeaderBlockLength), plain.Slice(0, 8));
-
-            bool isHeader = plain[0] == HeaderBlockId;
-            // A block whose ID byte is damaged but which otherwise is a well-formed header for this track is
-            // treated as "header not found" (the DOS would never accept it) while still letting the data block
-            // behind it be recovered into the image.
-            bool isDamagedHeader = !isHeader && plain[0] != DataBlockId && LooksLikeHeader(plain, trackNumber, sectors);
-            if (isHeader || isDamagedHeader)
+            if (syncCount == 0)
             {
-                int sector = plain[2];
-                if (sector >= sectors || plain[3] != trackNumber)
-                {
-                    pendingSector = -1;
-                    continue;
-                }
-                if (!headerFound[sector])
-                {
-                    headerFound[sector] = true;
-                    byte expected = (byte)(plain[2] ^ plain[3] ^ plain[4] ^ plain[5]);
-                    if (isDamagedHeader)
-                        errorCodes[sector] = D64ErrorCode.HeaderNotFound;
-                    else if (plain[1] != expected)
-                        errorCodes[sector] = D64ErrorCode.HeaderChecksum;
-                    else if (checkId && (plain[5] != id1 || plain[4] != id2))
-                        errorCodes[sector] = D64ErrorCode.IdMismatch;
-                }
-                pendingSector = sector;
-                pendingPosition = position;
-                continue;
+                errorCodes.Fill(D64ErrorCode.NoSync);
+                return;
             }
 
-            if (pendingSector < 0)
-                continue;
-            int sectorIndex = pendingSector;
-            pendingSector = -1;
-            int distance = position - pendingPosition;
-            if (distance < 0)
-                distance += n;
-            if (distance > MaxHeaderToDataBits || dataFound[sectorIndex])
-                continue;
+            ReadOnlySpan<int> syncs = rentedSyncs is not null
+                ? rentedSyncs.AsSpan(0, syncCount)
+                : syncScratch.Slice(0, syncCount);
 
-            // The block following a header is its data block. If its ID byte is not $07 the DOS reports
-            // "22, data block not found"; the bytes are still recovered into the image.
-            track.ReadBytes(position, gcr);
-            bool valid = Gcr.DecodeBlock(gcr, plain);
-            dataFound[sectorIndex] = true;
-            var destination = sectorData.Slice(sectorIndex * D64Image.SectorSize, D64Image.SectorSize);
-            plain.Slice(1, D64Image.SectorSize).CopyTo(destination);
-            byte checksum = 0;
-            for (int j = 1; j <= D64Image.SectorSize; j++)
-                checksum ^= plain[j];
-            if (errorCodes[sectorIndex] != D64ErrorCode.Ok)
-                continue;
-            if (plain[0] != DataBlockId)
-                errorCodes[sectorIndex] = D64ErrorCode.DataBlockNotFound;
-            else if (checksum != plain[257] || !valid)
-                errorCodes[sectorIndex] = D64ErrorCode.DataChecksum;
+            Span<byte> gcr = stackalloc byte[DataBlockLength];
+            Span<byte> plain = stackalloc byte[260];
+            Span<bool> headerFound = stackalloc bool[sectors];
+            Span<bool> dataFound = stackalloc bool[sectors];
+            errorCodes.Fill(D64ErrorCode.Ok);
+
+            int n = track.BitLength;
+            int pendingSector = -1;
+            int pendingPosition = 0;
+            // Two passes over the SYNC list so a header at the end of the track finds its data block at the start.
+            int twoRevs = syncs.Length * 2;
+            for (int i = 0; i < twoRevs; i++)
+            {
+                int position = syncs[i < syncs.Length ? i : i - syncs.Length];
+                track.ReadBytes(position, gcr.Slice(0, HeaderBlockLength));
+                Gcr.DecodeBlock(gcr.Slice(0, HeaderBlockLength), plain.Slice(0, 8));
+
+                bool isHeader = plain[0] == HeaderBlockId;
+                // A block whose ID byte is damaged but which otherwise is a well-formed header for this track is
+                // treated as "header not found" (the DOS would never accept it) while still letting the data block
+                // behind it be recovered into the image.
+                bool isDamagedHeader = !isHeader && plain[0] != DataBlockId && LooksLikeHeader(plain, trackNumber, sectors);
+                if (isHeader || isDamagedHeader)
+                {
+                    int sector = plain[2];
+                    if (sector >= sectors || plain[3] != trackNumber)
+                    {
+                        pendingSector = -1;
+                        continue;
+                    }
+                    if (!headerFound[sector])
+                    {
+                        headerFound[sector] = true;
+                        byte expected = (byte)(plain[2] ^ plain[3] ^ plain[4] ^ plain[5]);
+                        if (isDamagedHeader)
+                            errorCodes[sector] = D64ErrorCode.HeaderNotFound;
+                        else if (plain[1] != expected)
+                            errorCodes[sector] = D64ErrorCode.HeaderChecksum;
+                        else if (checkId && (plain[5] != id1 || plain[4] != id2))
+                            errorCodes[sector] = D64ErrorCode.IdMismatch;
+                    }
+                    pendingSector = sector;
+                    pendingPosition = position;
+                    continue;
+                }
+
+                if (pendingSector < 0)
+                    continue;
+                int sectorIndex = pendingSector;
+                pendingSector = -1;
+                int distance = position - pendingPosition;
+                if (distance < 0)
+                    distance += n;
+                if (distance > MaxHeaderToDataBits || dataFound[sectorIndex])
+                    continue;
+
+                // The block following a header is its data block. If its ID byte is not $07 the DOS reports
+                // "22, data block not found"; the bytes are still recovered into the image.
+                track.ReadBytes(position, gcr);
+                bool valid = Gcr.DecodeBlock(gcr, plain);
+                dataFound[sectorIndex] = true;
+                var destination = sectorData.Slice(sectorIndex * D64Image.SectorSize, D64Image.SectorSize);
+                plain.Slice(1, D64Image.SectorSize).CopyTo(destination);
+                byte checksum = 0;
+                for (int j = 1; j <= D64Image.SectorSize; j++)
+                    checksum ^= plain[j];
+                if (errorCodes[sectorIndex] != D64ErrorCode.Ok)
+                    continue;
+                if (plain[0] != DataBlockId)
+                    errorCodes[sectorIndex] = D64ErrorCode.DataBlockNotFound;
+                else if (checksum != plain[257] || !valid)
+                    errorCodes[sectorIndex] = D64ErrorCode.DataChecksum;
+            }
+
+            for (int sector = 0; sector < sectors; sector++)
+            {
+                if (!headerFound[sector])
+                    errorCodes[sector] = D64ErrorCode.HeaderNotFound;
+                else if (!dataFound[sector] && errorCodes[sector] == D64ErrorCode.Ok)
+                    errorCodes[sector] = D64ErrorCode.DataBlockNotFound;
+            }
         }
-
-        for (int sector = 0; sector < sectors; sector++)
+        finally
         {
-            if (!headerFound[sector])
-                errorCodes[sector] = D64ErrorCode.HeaderNotFound;
-            else if (!dataFound[sector] && errorCodes[sector] == D64ErrorCode.Ok)
-                errorCodes[sector] = D64ErrorCode.DataBlockNotFound;
+            if (rentedSyncs is not null)
+                ArrayPool<int>.Shared.Return(rentedSyncs);
         }
     }
 
