@@ -9,7 +9,12 @@
     <RootNamespace>Tedd.Commodore.C128Compiler</RootNamespace>
     <Description>Optimizing C-like language compiler targeting the Commodore 128 (MOS 8502/6502) with rich diagnostics, static analysis, IR optimizations, automatic zero-page allocation, peephole optimization, and C128 PRG/assembly output.</Description>
     <PackageTags>$(PackageTags);compiler;c128;6502;8502;c-compiler;static-analysis;optimizer;prg</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Tedd.Commodore.Assembler\Tedd.Commodore.Assembler.csproj" />
