@@ -670,4 +670,167 @@ public class CommodoreAssemblerTests
         var ex = Assert.Throws<AssemblerException>(() => CommodoreAssembler.Assemble("#error Unsupported platform"));
         Assert.That(ex!.Detail, Is.EqualTo("Unsupported platform"));
     }
+
+    // ------------------------------------------------------------------ Exhaustive 256-Opcode & Illegal Opcode Verification
+
+    [Test]
+    public void All256Opcodes_MatchCpu6502_AssembleToExactByte_AndRespectIllegalFlag()
+    {
+        int documentedCount = 0;
+        int illegalCount = 0;
+
+        for (int op = 0; op < 256; op++)
+        {
+            byte b = (byte)op;
+            var asmInfo = OpcodeTable.GetByByte(b);
+            var cpuInfo = Cpu6502.GetOpcodeInfo(b);
+
+            Assert.That(asmInfo.Opcode, Is.EqualTo(b));
+            Assert.That(asmInfo.Mnemonic, Is.EqualTo(cpuInfo.Mnemonic), $"Opcode ${b:X2} mnemonic mismatch");
+            Assert.That((int)asmInfo.Mode, Is.EqualTo((int)cpuInfo.Mode), $"Opcode ${b:X2} mode mismatch");
+            Assert.That(asmInfo.Length, Is.EqualTo(cpuInfo.Length), $"Opcode ${b:X2} length mismatch");
+            Assert.That(asmInfo.IsIllegal, Is.EqualTo(cpuInfo.Illegal), $"Opcode ${b:X2} illegal flag mismatch");
+
+            if (asmInfo.IsIllegal) illegalCount++; else documentedCount++;
+
+            // Pick exact mnemonic (using explicit variant for duplicate illegal opcodes)
+            string mnemonic = asmInfo.Mnemonic;
+            if (b == 0xEB) mnemonic = "USBC";
+            else if (b == 0x2B) mnemonic = "ANC2";
+            else if (asmInfo.IsIllegal && asmInfo.Mnemonic == "NOP") mnemonic = $"NOP{b:X2}";
+            else if (asmInfo.IsIllegal && asmInfo.Mnemonic == "JAM") mnemonic = $"JAM{b:X2}";
+
+            string operand = asmInfo.Mode switch
+            {
+                Tedd.Commodore.Assembler.AddressingMode.Implied => "",
+                Tedd.Commodore.Assembler.AddressingMode.Accumulator => "A",
+                Tedd.Commodore.Assembler.AddressingMode.Immediate => "#$12",
+                Tedd.Commodore.Assembler.AddressingMode.ZeroPage => "$12",
+                Tedd.Commodore.Assembler.AddressingMode.ZeroPageX => "$12,X",
+                Tedd.Commodore.Assembler.AddressingMode.ZeroPageY => "$12,Y",
+                Tedd.Commodore.Assembler.AddressingMode.Absolute => "$1234",
+                Tedd.Commodore.Assembler.AddressingMode.AbsoluteX => "$1234,X",
+                Tedd.Commodore.Assembler.AddressingMode.AbsoluteY => "$1234,Y",
+                Tedd.Commodore.Assembler.AddressingMode.Indirect => "($1234)",
+                Tedd.Commodore.Assembler.AddressingMode.IndirectX => "($12,X)",
+                Tedd.Commodore.Assembler.AddressingMode.IndirectY => "($12),Y",
+                Tedd.Commodore.Assembler.AddressingMode.Relative => "$1010",
+                _ => throw new InvalidOperationException(),
+            };
+
+            string line = operand.Length == 0 ? mnemonic : $"{mnemonic} {operand}";
+            var res = CommodoreAssembler.Assemble($"* = $1000\n{line}");
+
+            Assert.That(res.Bytes.Length, Is.EqualTo(asmInfo.Length), $"${b:X2} ({line}) length");
+            Assert.That(res.Bytes[0], Is.EqualTo(b), $"${b:X2} ({line}) must assemble to exact opcode byte");
+
+            // Round-trip through Emulator Disassembler
+            var (disasm, disLen) = Disassembler.Disassemble(a => a - 0x1000 < res.Bytes.Length ? res.Bytes[a - 0x1000] : (byte)0, 0x1000);
+            Assert.That(disLen, Is.EqualTo(asmInfo.Length), $"${b:X2} disassembler length");
+            Assert.That(disasm, Does.StartWith(cpuInfo.Mnemonic), $"${b:X2} disassembler mnemonic");
+
+            // Verify .illegal off rejects every illegal opcode and allows every documented opcode
+            if (asmInfo.IsIllegal)
+            {
+                Assert.Throws<AssemblerException>(() => CommodoreAssembler.Assemble($".illegal off\n* = $1000\n{line}"),
+                    $"Illegal opcode ${b:X2} ({line}) must be rejected when .illegal off");
+            }
+            else
+            {
+                var docRes = CommodoreAssembler.Assemble($".illegal off\n* = $1000\n{line}");
+                Assert.That(docRes.Bytes[0], Is.EqualTo(b));
+            }
+        }
+
+        Assert.That(documentedCount, Is.EqualTo(151));
+        Assert.That(illegalCount, Is.EqualTo(105));
+    }
+
+    [Test]
+    public void IllegalOpcodeAliases_AndExactDuplicateVariants()
+    {
+        var result = CommodoreAssembler.Assemble("""
+            * = $1000
+            usbc #$12       ; EB 12 (undocumented SBC, NOT E9)
+            sbc2 #$34       ; EB 34
+            anc  #$55       ; 0B 55
+            aac  #$55       ; 0B 55
+            anc2 #$55       ; 2B 55
+            aax  $10        ; 87 10 (SAX zp)
+            aso  $10        ; 07 10 (SLO zp)
+            lse  $10        ; 47 10 (SRE zp)
+            dcm  $10        ; C7 10 (DCP zp)
+            isb  $10        ; E7 10 (ISC zp)
+            xaa  #$01       ; 8B 01 (ANE)
+            axs  #$02       ; CB 02 (SBX)
+            asr  #$04       ; 4B 04 (ALR)
+            lar  $1234,y    ; BB 34 12 (LAS)
+            ahx  $1234,y    ; 9F 34 12 (SHA)
+            sxa  $1234,y    ; 9E 34 12 (SHX)
+            sya  $1234,x    ; 9C 34 12 (SHY)
+            shs  $1234,y    ; 9B 34 12 (TAS)
+            dop  #$FF       ; 80 FF (NOP imm)
+            top  $1234      ; 0C 34 12 (NOP abs)
+            nopfa           ; FA (illegal implied NOP)
+            jamf2           ; F2 (illegal JAM variant)
+        """);
+
+        Assert.That(result.Bytes, Is.EqualTo(new byte[]
+        {
+            0xEB, 0x12,
+            0xEB, 0x34,
+            0x0B, 0x55,
+            0x0B, 0x55,
+            0x2B, 0x55,
+            0x87, 0x10,
+            0x07, 0x10,
+            0x47, 0x10,
+            0xC7, 0x10,
+            0xE7, 0x10,
+            0x8B, 0x01,
+            0xCB, 0x02,
+            0x4B, 0x04,
+            0xBB, 0x34, 0x12,
+            0x9F, 0x34, 0x12,
+            0x9E, 0x34, 0x12,
+            0x9C, 0x34, 0x12,
+            0x9B, 0x34, 0x12,
+            0x80, 0xFF,
+            0x0C, 0x34, 0x12,
+            0xFA,
+            0xF2,
+        }));
+    }
+
+    [Test]
+    public void EndToEnd_IllegalOpcodes_ExecuteCorrectlyOn6502Cpu()
+    {
+        var result = CommodoreAssembler.Assemble("""
+            * = $1000
+                lda #$15
+                sta $20
+                lax $20         ; A = X = $15
+                sax $21         ; [$21] = A & X = $15
+                slo $20         ; [$20] = $2A, A = $15 | $2A = $3F
+                alr #$FE        ; A = ($3F & $FE) >> 1 = $1F
+                sec
+                usbc #$0F       ; A = $1F - $0F = $10
+                sbx #$05        ; X = (A & X) - 5 = ($10 & $15) - 5 = $10 - 5 = $0B
+                nop1a           ; 1-byte illegal NOP
+                dop #$99        ; 2-byte illegal NOP
+                top $1234       ; 3-byte illegal NOP
+            done:
+                nop
+        """);
+
+        var host = new CpuTestHost();
+        result.CopyTo(host.Ram);
+        host.Cpu.PC = 0x1000;
+        host.RunUntilPc(result.Labels["done"], maxCycles: 1000);
+
+        Assert.That(host.Ram[0x20], Is.EqualTo(0x2A));
+        Assert.That(host.Ram[0x21], Is.EqualTo(0x15));
+        Assert.That(host.Cpu.A, Is.EqualTo(0x10));
+        Assert.That(host.Cpu.X, Is.EqualTo(0x0B));
+    }
 }

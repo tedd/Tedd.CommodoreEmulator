@@ -33,34 +33,63 @@ public static class OpcodeTable
     {
         ["XAA"] = "ANE",
         ["AXS"] = "SBX",
+        ["AAX"] = "SAX",
         ["AHX"] = "SHA",
+        ["AXA"] = "SHA",
+        ["SXA"] = "SHX",
+        ["SYA"] = "SHY",
+        ["SAY"] = "SHY",
         ["SHS"] = "TAS",
+        ["LAR"] = "LAS",
+        ["LAE"] = "LAS",
         ["KIL"] = "JAM",
         ["HLT"] = "JAM",
+        ["CIM"] = "JAM",
         ["ISB"] = "ISC",
         ["INS"] = "ISC",
         ["DCM"] = "DCP",
         ["LSE"] = "SRE",
         ["ASO"] = "SLO",
         ["LXA"] = "LAX",
-        ["USBC"] = "SBC",
+        ["OAL"] = "LAX",
+        ["ATX"] = "LAX",
+        ["AAC"] = "ANC",
+        ["ASR"] = "ALR",
         ["DOP"] = "NOP",
         ["TOP"] = "NOP",
         ["SKB"] = "NOP",
         ["SKW"] = "NOP",
-        ["ASR"] = "ALR",
-        ["DCP"] = "DCP",
+        ["IGN"] = "NOP",
+        ["NOOP"] = "NOP",
+        ["SBC2"] = "USBC",
     };
 
     private static readonly OpcodeInfo[] ByByte = BuildByByte();
     private static readonly Dictionary<(string Mnemonic, AddressingMode Mode), OpcodeInfo> Lookup = BuildLookup();
     private static readonly HashSet<string> Mnemonics = BuildMnemonicSet();
 
-    /// <summary>Canonical upper-case mnemonics known to the assembler.</summary>
+    /// <summary>All 256 NMOS 6502/6510/8502 opcode entries indexed by opcode byte ($00-$FF).</summary>
+    public static IReadOnlyList<OpcodeInfo> AllOpcodes => ByByte;
+
+    /// <summary>Canonical upper-case mnemonics (including explicit illegal variants) known to the assembler.</summary>
     public static IReadOnlyCollection<string> AllMnemonics => Mnemonics;
 
     /// <summary>Returns metadata for a single opcode byte.</summary>
     public static OpcodeInfo GetByByte(byte opcode) => ByByte[opcode];
+
+    /// <summary>Returns all opcode bytes (documented and undocumented duplicates) matching a mnemonic and addressing mode.</summary>
+    public static IReadOnlyList<OpcodeInfo> GetVariants(string mnemonic, AddressingMode mode)
+    {
+        string norm = Normalize(mnemonic);
+        var list = new List<OpcodeInfo>();
+        for (int i = 0; i < 256; i++)
+        {
+            var info = ByByte[i];
+            if (info.Mode == mode && info.Mnemonic.Equals(norm, StringComparison.Ordinal))
+                list.Add(info);
+        }
+        return list;
+    }
 
     /// <summary>Normalizes aliases and upper-cases a mnemonic.</summary>
     public static string Normalize(string mnemonic)
@@ -399,6 +428,36 @@ public static class OpcodeTable
             else if (existing.IsIllegal && !info.IsIllegal)
                 table[key] = info;
         }
+
+        // Explicit mnemonics for every duplicate undocumented opcode so all 256 opcodes are individually addressable
+        table[("USBC", AddressingMode.Immediate)] = ByByte[0xEB];
+        table[("ANC2", AddressingMode.Immediate)] = ByByte[0x2B];
+
+        foreach (byte op in new byte[]
+        {
+            // Illegal NOP variants (Implied, Immediate, ZP, ZP,X, Abs, Abs,X)
+            0x1A, 0x3A, 0x5A, 0x7A, 0xDA, 0xFA,
+            0x80, 0x82, 0x89, 0xC2, 0xE2,
+            0x04, 0x44, 0x64,
+            0x14, 0x34, 0x54, 0x74, 0xD4, 0xF4,
+            0x0C,
+            0x1C, 0x3C, 0x5C, 0x7C, 0xDC, 0xFC,
+        })
+        {
+            var info = ByByte[op];
+            table[($"NOP{op:X2}", info.Mode)] = info;
+        }
+
+        foreach (byte op in new byte[]
+        {
+            // All 12 JAM/KIL/HLT variants
+            0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2,
+        })
+        {
+            var info = ByByte[op];
+            table[($"JAM{op:X2}", info.Mode)] = info;
+        }
+
         return table;
     }
 
