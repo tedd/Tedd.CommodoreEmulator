@@ -31,9 +31,6 @@ public sealed partial class Cpu6502
     /// or unmasked interrupt transition is active, and falling back to cycle-exact <see cref="Clock"/>
     /// for remaining tail cycles or special hardware states.
     /// </summary>
-#if NET5_0_OR_GREATER
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-#endif
     public void RunCycles(long cycleCount)
     {
         if (cycleCount <= 0)
@@ -71,9 +68,6 @@ public sealed partial class Cpu6502
     /// instruction boundary when possible (used by CPU-only frequency scaling so instructions are not split
     /// across system clock ticks unless halted by RDY or switching CPUs). Returns total bus+stall cycles advanced.
     /// </summary>
-#if NET5_0_OR_GREATER
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-#endif
     public long RunCyclesAtLeast(long minCycles)
     {
         if (minCycles <= 0)
@@ -129,9 +123,6 @@ public sealed partial class Cpu6502
     /// registers (<c>pc, a, x, y, s, p, cycles, lastBus</c>) enregistered in x64 GPRs, and shared
     /// addressing/RMW blocks keep native code compact inside the L1 instruction cache.
     /// </summary>
-#if NET5_0_OR_GREATER
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-#endif
     private void RunFastPagedBurst(long cycleLimit, long targetTotal, bool exactBudget)
     {
         IPagedBus bus = _pagedBus!;
@@ -159,6 +150,9 @@ public sealed partial class Cpu6502
         byte[]? codeArr = null;
         int codeBias = 0;
         bool executedFast = false;
+#if NET5_0_OR_GREATER
+        int jitCheckMode = JitSupported ? 1 : 0; // 0=none, 1=lookup-only, 2=allow-compile
+#endif
 
         _mapOrIoTouched = false;
 
@@ -170,6 +164,78 @@ public sealed partial class Cpu6502
 
         while (cycles <= cycleLimit)
         {
+#if NET5_0_OR_GREATER
+            if (jitCheckMode != 0)
+            {
+                bool allowCompile = jitCheckMode == 2;
+                jitCheckMode = 0;
+                if (pc >= 0x0200 && cycles + 16 <= cycleLimit)
+                {
+                    CompiledBlock? jitBlock = (allowCompile || _jitMapVersion != bus.MapVersion)
+                        ? TryGetOrCompileJitBlock(pc, readPages, readBiases, bus.MapVersion, allowCompile)
+                        : (TryLookupValidJitBlockFast(pc) ?? TryGetOrCompileJitBlock(pc, readPages, readBiases, bus.MapVersion, allowCompile: false));
+                    if (jitBlock is not null && cycles + jitBlock.MaxPathCycles <= cycleLimit)
+                    {
+                        var jitState = new JitState
+                        {
+                            Pc = pc,
+                            A = a,
+                            X = x,
+                            Y = y,
+                            S = s,
+                            P = p,
+                            LastBus = lastBus,
+                            Cycles = cycles,
+                            CycleLimit = cycleLimit - jitBlock.MaxPathCycles,
+                            ZpRam = zpRam,
+                            ZpOff = zpOff,
+                            ReadPages = readPages,
+                            ReadBiases = readBiases,
+                            WritePages = writePages,
+                            WriteBiases = writeBiases,
+                            PageHasCode = _jitPageHasCode!,
+                            SmcPage = -1
+                        };
+
+                        // Direct-threaded JIT block chaining loop (zero struct repack between JSR/RTS/region exits)
+                        while (true)
+                        {
+                            int entryPc = jitBlock.StartPc;
+                            jitState.CycleLimit = cycleLimit - jitBlock.MaxPathCycles;
+                            jitBlock.Execute(ref jitState);
+                            if (jitState.SmcPage >= 0)
+                            {
+                                InvalidateJitPage(jitState.SmcPage);
+                                break;
+                            }
+                            if (jitState.Pc == entryPc || jitState.Cycles > cycleLimit)
+                                break;
+
+                            CompiledBlock? next = TryLookupValidJitBlockFast(jitState.Pc);
+                            if (next is null)
+                            {
+                                // Lookup-only: never trigger cold compilation on arbitrary JIT exits
+                                next = TryGetOrCompileJitBlock(jitState.Pc, readPages, readBiases, bus.MapVersion, allowCompile: false);
+                            }
+                            if (next is null || jitState.Cycles + next.MaxPathCycles > cycleLimit)
+                                break;
+                            jitBlock = next;
+                        }
+
+                        pc = jitState.Pc;
+                        a = jitState.A;
+                        x = jitState.X;
+                        y = jitState.Y;
+                        s = jitState.S;
+                        p = jitState.P;
+                        cycles = jitState.Cycles;
+                        executedFast = true;
+                        codePage = -1;
+                        continue;
+                    }
+                }
+            }
+#endif
             int pPage = pc >> 8;
             bool fast3BytePage;
             if (pPage == codePage)
@@ -982,6 +1048,10 @@ public sealed partial class Cpu6502
                         pc = target;
                         cycles += 4;
                     }
+#if NET5_0_OR_GREATER
+                    if (JitSupported)
+                        jitCheckMode = rel < 0 ? 2 : 1;
+#endif
                     break;
                 }
 
@@ -1007,6 +1077,10 @@ public sealed partial class Cpu6502
                         long extraIters = (cycleLimit - cycles) / 3 + 1;
                         cycles += extraIters * 3;
                     }
+#if NET5_0_OR_GREATER
+                    if (JitSupported)
+                        jitCheckMode = pc < oldPc ? 2 : 1;
+#endif
                     break;
                 }
 
@@ -1064,6 +1138,10 @@ public sealed partial class Cpu6502
                     lastBus = hi;
                     pc = lo | (hi << 8);
                     cycles += 6;
+#if NET5_0_OR_GREATER
+                    if (JitSupported)
+                        jitCheckMode = 2;
+#endif
                     break;
                 }
 
@@ -1094,6 +1172,10 @@ public sealed partial class Cpu6502
                         : ReadMemOutline((ushort)retPc, readPages, readBiases, bus, (byte)hi);
                     pc = (retPc + 1) & 0xFFFF;
                     cycles += 6;
+#if NET5_0_OR_GREATER
+                    if (JitSupported)
+                        jitCheckMode = 1;
+#endif
                     break;
                 }
 
@@ -1317,6 +1399,10 @@ public sealed partial class Cpu6502
                 if (wArr is not null)
                 {
                     WriteBounded(wArr, GetPageBias(writeBiases, wPage) + addr, (byte)val);
+#if NET5_0_OR_GREATER
+                    if (_jitAnyCompiled)
+                        InvalidateJitPage(wPage);
+#endif
                 }
                 else
                 {
@@ -1630,6 +1716,9 @@ public sealed partial class Cpu6502
             {
                 int fillStart = nextOp == 0xE8 ? x : 1;
                 wArr.AsSpan(wBase + fillStart, remIters).Fill((byte)a);
+#if NET5_0_OR_GREATER
+                if (_jitAnyCompiled) InvalidateJitPage(tPage);
+#endif
                 _foldCyclesDelta = fullCycles;
                 int newP = (p & ~FlagN) | FlagZ;
                 return (1UL << 63) | (uint)afterBne | ((ulong)y << 24) | ((ulong)newP << 32) | (0xFAUL << 40) | ((ulong)a << 48);
@@ -1639,6 +1728,9 @@ public sealed partial class Cpu6502
                 int k = (int)Math.Min(remIters - 1, maxAllowed / 10);
                 int fillStart = nextOp == 0xE8 ? x : (x - k + 1);
                 wArr.AsSpan(wBase + fillStart, k).Fill((byte)a);
+#if NET5_0_OR_GREATER
+                if (_jitAnyCompiled) InvalidateJitPage(tPage);
+#endif
                 int nextX = (nextOp == 0xE8 ? (x + k) : (x - k)) & 0xFF;
                 _foldCyclesDelta = k * 10L;
                 int midP = (p & ~(FlagN | FlagZ)) | (nextX & FlagN);
@@ -1679,7 +1771,7 @@ public sealed partial class Cpu6502
     private static byte[]? GetPageArray(byte[]?[] pages, int page)
     {
 #if NET5_0_OR_GREATER
-        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(pages), page);
+        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(pages), (nuint)(uint)page);
 #else
         return pages[page];
 #endif
@@ -1689,7 +1781,7 @@ public sealed partial class Cpu6502
     private static int GetPageBias(int[] biases, int page)
     {
 #if NET5_0_OR_GREATER
-        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(biases), page);
+        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(biases), (nuint)(uint)page);
 #else
         return biases[page];
 #endif
@@ -1699,7 +1791,7 @@ public sealed partial class Cpu6502
     private static byte ReadBounded(byte[] arr, int index)
     {
 #if NET5_0_OR_GREATER
-        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), index);
+        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), (nuint)(uint)index);
 #else
         return arr[index];
 #endif
@@ -1709,7 +1801,7 @@ public sealed partial class Cpu6502
     private static void WriteBounded(byte[] arr, int index, byte value)
     {
 #if NET5_0_OR_GREATER
-        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), index) = value;
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), (nuint)(uint)index) = value;
 #else
         arr[index] = value;
 #endif
@@ -1719,7 +1811,7 @@ public sealed partial class Cpu6502
     private static ushort ReadBoundedU16(byte[] arr, int index)
     {
 #if NET5_0_OR_GREATER
-        ushort v = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), index));
+        ushort v = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), (nuint)(uint)index));
         return BitConverter.IsLittleEndian ? v : BinaryPrimitives.ReverseEndianness(v);
 #else
         return (ushort)(arr[index] | (arr[index + 1] << 8));
@@ -1755,6 +1847,10 @@ public sealed partial class Cpu6502
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void WriteSpecialSlow(IPagedBus bus, ushort addr, byte value)
     {
+#if NET5_0_OR_GREATER
+        if (_jitAnyCompiled)
+            InvalidateJitPage(addr >> 8);
+#endif
         _mapOrIoTouched = true;
         bus.WriteSpecial(addr, value);
     }

@@ -417,4 +417,74 @@ public class ClockAndBurstTests
 
         Assert.That(c64.Cpu.PC, Is.EqualTo(successPc));
     }
+
+    [Test]
+    public void Cpu6502_Jit_SelfModifyingCode_And_Subroutines_Match_SingleCycle_Clock_Exactly()
+    {
+        // Program warms up a hot loop with JSR/RTS (triggering DynamicMethod JIT), then self-modifies
+        // an immediate operand inside the compiled loop and runs it again. Must match Clock() bit-for-bit.
+        const string asm = """
+            * = $0800
+                SEI
+                CLD
+                LDX #$FF
+                TXS
+                LDA #$00
+                STA $10
+                LDA #$40
+                STA $11          ; outer iterations (64 > JitHotThreshold=32)
+
+            outer:
+                JSR add_step
+                DEC $11
+                BNE outer
+
+                ; Self-modify the immediate operand of ADC #$03 inside add_step to ADC #$07
+                LDA #$07
+                STA patch_imm+1
+
+                LDA #$40
+                STA $11
+            outer2:
+                JSR add_step
+                DEC $11
+                BNE outer2
+            done:
+                JMP done
+
+            add_step:
+                CLC
+                LDA $10
+            patch_imm:
+                ADC #$03
+                STA $10
+                RTS
+            """;
+
+        var prg = Assembler.Assemble(asm, 0x0800);
+        var refMachine = new C64(SyntheticRoms());
+        var fastMachine = new C64(SyntheticRoms());
+        foreach (var m in new[] { refMachine, fastMachine })
+        {
+            Array.Copy(prg.Bytes, 0, m.Memory.Ram, prg.Origin, prg.Bytes.Length);
+            m.Cpu.PC = prg.Origin;
+        }
+
+        const int totalBudget = 10_000;
+        for (int i = 0; i < totalBudget; i++)
+            refMachine.Cpu.Clock();
+
+        fastMachine.Cpu.RunCycles(totalBudget);
+
+        Assert.That(fastMachine.Cpu.Cycles, Is.EqualTo(refMachine.Cpu.Cycles));
+        Assert.That(fastMachine.Cpu.PC, Is.EqualTo(refMachine.Cpu.PC));
+        Assert.That(fastMachine.Cpu.A, Is.EqualTo(refMachine.Cpu.A));
+        Assert.That(fastMachine.Cpu.X, Is.EqualTo(refMachine.Cpu.X));
+        Assert.That(fastMachine.Cpu.Y, Is.EqualTo(refMachine.Cpu.Y));
+        Assert.That(fastMachine.Cpu.S, Is.EqualTo(refMachine.Cpu.S));
+        Assert.That(fastMachine.Cpu.P, Is.EqualTo(refMachine.Cpu.P));
+        // 64 * 3 + 64 * 7 = 640 = 0x280 -> low byte 0x80
+        Assert.That(fastMachine.Memory.Ram[0x10], Is.EqualTo(0x80));
+        Assert.That(fastMachine.Memory.Ram[0x10], Is.EqualTo(refMachine.Memory.Ram[0x10]));
+    }
 }

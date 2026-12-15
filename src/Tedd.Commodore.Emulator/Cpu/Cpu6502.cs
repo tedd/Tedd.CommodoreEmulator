@@ -101,7 +101,7 @@ public sealed partial class Cpu6502
     public bool Jammed;
 
     // Execution state
-    private Cycle[] _current = Table[0xEA];
+    private int _currentIdx = 0xEA;
     private int _step;
     private bool _fetch = true;
     private bool _ended;
@@ -150,6 +150,9 @@ public sealed partial class Cpu6502
     /// </summary>
     public void Reset()
     {
+#if NET5_0_OR_GREATER
+        InvalidateAllJit();
+#endif
         Jammed = false;
         _fetch = true;
         _step = 0;
@@ -189,7 +192,7 @@ public sealed partial class Cpu6502
     {
         if (!Rdy)
         {
-            bool nextIsWrite = !_fetch && _current[_step].IsWrite;
+            bool nextIsWrite = !_fetch && Table[_currentIdx][_step].IsWrite;
             if (!nextIsWrite)
             {
                 StallCycles++;
@@ -210,26 +213,27 @@ public sealed partial class Cpu6502
                 _irqTake = false;
                 _servicingNmi = true;
                 Read(PC);
-                _current = Table[NmiSequence];
+                _currentIdx = NmiSequence;
             }
             else if (_irqTake)
             {
                 _irqTake = false;
                 _servicingNmi = false;
                 Read(PC);
-                _current = Table[IrqSequence];
+                _currentIdx = IrqSequence;
             }
             else
             {
                 _opcode = Read(PC++);
-                _current = Table[_opcode];
+                _currentIdx = _opcode;
             }
         }
         else
         {
-            _current[_step].Run(this);
+            Cycle[] cur = Table[_currentIdx];
+            cur[_step].Run(this);
             _step++;
-            if (_ended || _step >= _current.Length)
+            if (_ended || _step >= cur.Length)
             {
                 _ended = false;
                 _fetch = true;
@@ -282,6 +286,10 @@ public sealed partial class Cpu6502
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Write(ushort address, byte value)
     {
+#if NET5_0_OR_GREATER
+        if (_jitAnyCompiled)
+            InvalidateJitPage(address >> 8);
+#endif
         AccessTracker?.Write(address);
         _bus.Write(address, value);
     }

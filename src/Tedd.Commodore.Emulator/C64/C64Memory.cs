@@ -1,5 +1,8 @@
 using System;
 using System.Runtime.CompilerServices;
+#if NET5_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using Tedd.Commodore.Emulator.Audio;
 using Tedd.Commodore.Emulator.Bus;
 using Tedd.Commodore.Emulator.IO;
@@ -28,6 +31,7 @@ public sealed class C64Memory : IPagedBus, IVicMemory
     private readonly int[] _rdBias = new int[256];
     private readonly byte[]?[] _wr = new byte[256][];
     private readonly int[] _wrBias = new int[256];
+    private int _mapVersion;
 
     private ExpansionDevice? _expansion;
     private readonly Action _expansionChanged;
@@ -63,6 +67,7 @@ public sealed class C64Memory : IPagedBus, IVicMemory
     int[] IPagedBus.WriteBiases => _wrBias;
     byte[] IPagedBus.ZeroPageRam => Ram;
     int IPagedBus.ZeroPageOffset => 0;
+    int IPagedBus.MapVersion => _mapVersion;
     byte IPagedBus.LastBusValue { get => LastBusValue; set => LastBusValue = value; }
     Action? IPagedBus.IoAccessed { get => IoAccessed; set => IoAccessed = value; }
 
@@ -152,6 +157,7 @@ public sealed class C64Memory : IPagedBus, IVicMemory
 
     private void UpdateMap()
     {
+        _mapVersion++;
         int lines = PlaLines;
         bool loram = (lines & 1) != 0, hiram = (lines & 2) != 0, charen = (lines & 4) != 0;
         var x = _expansion;
@@ -310,8 +316,15 @@ public sealed class C64Memory : IPagedBus, IVicMemory
     public byte Read(ushort address)
     {
         int page = address >> 8;
+#if NET5_0_OR_GREATER
+        byte[]? arr = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_rd), (nuint)page);
+        byte v = arr is not null
+            ? Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), (nuint)(uint)(Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_rdBias), (nuint)page) + address))
+            : ReadSpecialInternal(address, peek: false);
+#else
         byte[]? arr = _rd[page];
         byte v = arr is not null ? arr[_rdBias[page] + address] : ReadSpecialInternal(address, peek: false);
+#endif
         LastBusValue = v;
         return v;
     }
@@ -390,12 +403,21 @@ public sealed class C64Memory : IPagedBus, IVicMemory
     {
         LastBusValue = value;
         int page = address >> 8;
+#if NET5_0_OR_GREATER
+        byte[]? arr = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_wr), (nuint)page);
+        if (arr is not null)
+        {
+            Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arr), (nuint)(uint)(Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_wrBias), (nuint)page) + address)) = value;
+            return;
+        }
+#else
         byte[]? arr = _wr[page];
         if (arr is not null)
         {
             arr[_wrBias[page] + address] = value;
             return;
         }
+#endif
         WriteSpecial(address, value);
     }
 

@@ -84,6 +84,7 @@ public sealed class C128Memory : IPagedBus, IVicMemory
     private readonly int[] _rdBias = new int[256];
     private readonly byte[]?[] _wr = new byte[256][];
     private readonly int[] _wrBias = new int[256];
+    private int _mapVersion;
     private readonly Kind[] _kind = new Kind[256];
     // RAM behind the special pages 0 and $FF
     private byte[] _ram0 = null!, _ramFF = null!;
@@ -97,6 +98,7 @@ public sealed class C128Memory : IPagedBus, IVicMemory
     int[] IPagedBus.WriteBiases => _wrBias;
     byte[] IPagedBus.ZeroPageRam => _ram0;
     int IPagedBus.ZeroPageOffset => _ram0Off;
+    int IPagedBus.MapVersion => _mapVersion;
     byte IPagedBus.LastBusValue { get => LastBusValue; set => LastBusValue = value; }
     Action? IPagedBus.IoAccessed { get => IoAccessed; set => IoAccessed = value; }
     private bool _z80Bios;
@@ -201,6 +203,7 @@ public sealed class C128Memory : IPagedBus, IVicMemory
     /// <summary>Rebuilds the page tables from the MMU, the 8502 port and the cartridge lines.</summary>
     private void UpdateMap()
     {
+        _mapVersion++;
         _romL = _expansion?.RomL;
         _romLOffset = _expansion?.RomLOffset ?? 0;
         _romH = _expansion?.RomH;

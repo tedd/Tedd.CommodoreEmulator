@@ -23,6 +23,9 @@ internal interface IPagedBus : IBus
     /// <summary>Starting offset of CPU page 0 inside <see cref="ZeroPageRam"/>.</summary>
     int ZeroPageOffset { get; }
 
+    /// <summary>Monotonically incremented whenever the memory map (page tables) changes.</summary>
+    int MapVersion { get; }
+
     /// <summary>Last byte driven onto the data bus (used by open-bus and color-RAM high-nibble reads).</summary>
     byte LastBusValue { get; set; }
 
