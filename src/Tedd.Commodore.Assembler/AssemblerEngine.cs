@@ -53,6 +53,14 @@ internal sealed class AssemblerEngine : IEvalContext
         }
     }
 
+    private sealed class PreprocessorDefine
+    {
+        public string Name = "";
+        public List<string>? Params;
+        public List<Token> Body = new();
+        public bool HasBody;
+    }
+
     private readonly record struct AnonLabelDef(int SiteId, ushort Address);
 
     private enum OperandShape { None, Accumulator, Immediate, Direct, DirectX, DirectY, IndirectX, IndirectY, Indirect }
@@ -75,6 +83,9 @@ internal sealed class AssemblerEngine : IEvalContext
     // Per-pass state
     private readonly Dictionary<string, MacroDef> _macros = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FunctionDef> _functions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PreprocessorDefine> _defines = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _importedOnce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _expandingDefines = new(StringComparer.Ordinal);
     private readonly Stack<Dictionary<string, AsmValue>> _varScopes = new();
     private readonly Stack<string> _scopeNames = new();
     private readonly List<SegmentBuilder> _segments = new();
@@ -161,6 +172,9 @@ internal sealed class AssemblerEngine : IEvalContext
         _anonLabels = new List<AnonLabelDef>();
         _macros.Clear();
         _functions.Clear();
+        _defines.Clear();
+        _importedOnce.Clear();
+        _expandingDefines.Clear();
         _varScopes.Clear();
         _varScopes.Push(new Dictionary<string, AsmValue>(StringComparer.Ordinal));
         _scopeNames.Clear();
@@ -283,7 +297,35 @@ internal sealed class AssemblerEngine : IEvalContext
                 return true;
         }
 
-        // 2. Symbols in current scope chain (innermost -> outer -> global)
+        // 2. Preprocessor #define (object-like)
+        if (_defines.TryGetValue(name, out var ppDef) && ppDef.Params is null)
+        {
+            if (!ppDef.HasBody)
+            {
+                value = AsmValue.FromInt(1);
+                return true;
+            }
+            if (_expandingDefines.Add(name))
+            {
+                try
+                {
+                    var res = ExpressionEvaluator.Evaluate(ppDef.Body, 0, ppDef.Body.Count - 1, this);
+                    if (res.Resolved)
+                    {
+                        value = res.Value;
+                        return true;
+                    }
+                }
+                finally
+                {
+                    _expandingDefines.Remove(name);
+                }
+            }
+            value = default;
+            return false;
+        }
+
+        // 3. Symbols in current scope chain (innermost -> outer -> global)
         if (_scopeNames.Count > 0)
         {
             var scopes = _scopeNames.ToArray(); // top-first
@@ -372,6 +414,7 @@ internal sealed class AssemblerEngine : IEvalContext
 
     public bool IsSymbolDefined(string name)
     {
+        if (_defines.ContainsKey(name)) return true;
         if (TryResolveSymbol(name, out _)) return true;
         if (_payloads.ContainsKey(name) || _prevPayloads.ContainsKey(name)) return true;
         if (_macros.ContainsKey(name) || _functions.ContainsKey(name)) return true;
@@ -390,6 +433,44 @@ internal sealed class AssemblerEngine : IEvalContext
     {
         result = default;
         unresolvedSymbol = null;
+
+        // Function-like #define macro in expression position: #define ADD(a, b) ((a) + (b))
+        if (_defines.TryGetValue(name, out var ppDef) && ppDef.Params is not null)
+        {
+            if (args.Count != ppDef.Params.Count)
+                throw new AssemblerException(callToken.File, callToken.Line, callToken.Column,
+                    $"Macro '{name}' expects {ppDef.Params.Count} argument(s), got {args.Count}.");
+            if (++_nestingDepth > _options.MaxNestingDepth)
+                throw new AssemblerException(callToken.File, callToken.Line, callToken.Column, $"Maximum macro recursion depth ({_options.MaxNestingDepth}) exceeded.");
+
+            var ppFrame = new Dictionary<string, AsmValue>(StringComparer.Ordinal);
+            for (int i = 0; i < ppDef.Params.Count; i++)
+                ppFrame[ppDef.Params[i]] = args[i];
+
+            _varScopes.Push(ppFrame);
+            try
+            {
+                if (!ppDef.HasBody)
+                {
+                    result = AsmValue.FromInt(0);
+                    return true;
+                }
+                var eval = ExpressionEvaluator.Evaluate(ppDef.Body, 0, ppDef.Body.Count - 1, this);
+                if (!eval.Resolved)
+                {
+                    unresolvedSymbol = eval.UnresolvedSymbol;
+                    return true;
+                }
+                result = eval.Value;
+                return true;
+            }
+            finally
+            {
+                _varScopes.Pop();
+                _nestingDepth--;
+            }
+        }
+
         if (!_functions.TryGetValue(name, out var fn))
             return false;
 
@@ -533,7 +614,7 @@ internal sealed class AssemblerEngine : IEvalContext
     private static bool IsBlockDirective(string dir) => dir is
         ".if" or ".ifdef" or ".ifndef" or ".for" or ".while" or ".rept" or ".repeat"
         or ".macro" or ".function" or ".scope" or ".namespace" or ".struct" or ".enum"
-        or ".payload" or ".pseudopc" or ".relocate";
+        or ".payload" or ".pseudopc" or ".relocate" or ".define";
 
     private static bool IsAnonymousLabelDefinition(IReadOnlyList<Token> tokens, int pos, int end, out int nextPos)
     {
@@ -700,6 +781,9 @@ internal sealed class AssemblerEngine : IEvalContext
             case ".pseudopc":
             case ".relocate":
                 return ExecutePseudopc(tokens, pos, end);
+
+            case ".define":
+                return ExecuteDefine(tokens, pos, end);
 
             default:
                 throw new AssemblerException(dirTok.File, dirTok.Line, dirTok.Column, $"Unhandled block directive '{dirTok.Text}'.");
@@ -1468,6 +1552,13 @@ internal sealed class AssemblerEngine : IEvalContext
             return;
         }
 
+        // Preprocessor #define statement macro invocation (object-like or function-like)
+        if (first.Kind == TokenKind.Identifier && _defines.TryGetValue(first.Text, out var ppDef) && ppDef.HasBody)
+        {
+            InvokePreprocessorDefine(ppDef, tokens, start + 1, end, first);
+            return;
+        }
+
         // Instruction (including mnemonic.z / mnemonic.a)
         if (first.Kind == TokenKind.Identifier && TryParseMnemonic(tokens, start, end, out string mnemonic, out SizeForce force, out int afterMnemonic))
         {
@@ -1485,7 +1576,7 @@ internal sealed class AssemblerEngine : IEvalContext
             }
             // Check if next token is a directive, mnemonic, or macro
             var next = tokens[start + 1];
-            if (next.Kind == TokenKind.Directive || (next.Kind == TokenKind.Identifier && (_macros.ContainsKey(next.Text) || TryParseMnemonic(tokens, start + 1, end, out _, out _, out _))))
+            if (next.Kind == TokenKind.Directive || (next.Kind == TokenKind.Identifier && (_macros.ContainsKey(next.Text) || _defines.ContainsKey(next.Text) || TryParseMnemonic(tokens, start + 1, end, out _, out _, out _))))
             {
                 DefineLabel(first);
                 ExecuteSingleStatement(tokens, start + 1, end);
@@ -1760,20 +1851,43 @@ internal sealed class AssemblerEngine : IEvalContext
                 return;
             }
 
+            case ".undef":
+            {
+                if (p >= end || tokens[p].Kind != TokenKind.Identifier)
+                    throw new AssemblerException(dirTok.File, dirTok.Line, dirTok.Column, "Expected symbol name after '#undef'.");
+                string symName = tokens[p].Text;
+                _defines.Remove(symName);
+                _symbols.Remove(symName);
+                return;
+            }
+
+            case ".importonce":
+                _importedOnce.Add(dirTok.File);
+                return;
+
+            case ".pragma":
+                if (p < end && tokens[p].IsKeyword("once"))
+                    _importedOnce.Add(dirTok.File);
+                return;
+
+            case ".region":
+            case ".endregion":
+                return;
+
             case ".error":
             {
-                var mv = EvaluateExprRequired(tokens, p, end, allowUnresolvedEarly: true);
+                string msg = ExtractDiagnosticMessage(tokens, p, end, "User error.");
                 if (_isFinalPass)
-                    _diagnostics.Add(new AssemblerDiagnostic(DiagnosticSeverity.Error, dirTok.File, dirTok.Line, dirTok.Column, mv.Resolved ? mv.Value.AsDisplayString() : "User error."));
+                    _diagnostics.Add(new AssemblerDiagnostic(DiagnosticSeverity.Error, dirTok.File, dirTok.Line, dirTok.Column, msg));
                 return;
             }
 
             case ".warn":
             case ".warning":
             {
-                var mv = EvaluateExprRequired(tokens, p, end, allowUnresolvedEarly: true);
+                string msg = ExtractDiagnosticMessage(tokens, p, end, "User warning.");
                 if (_isFinalPass)
-                    _diagnostics.Add(new AssemblerDiagnostic(DiagnosticSeverity.Warning, dirTok.File, dirTok.Line, dirTok.Column, mv.Resolved ? mv.Value.AsDisplayString() : "User warning."));
+                    _diagnostics.Add(new AssemblerDiagnostic(DiagnosticSeverity.Warning, dirTok.File, dirTok.Line, dirTok.Column, msg));
                 return;
             }
 
@@ -2014,6 +2128,138 @@ internal sealed class AssemblerEngine : IEvalContext
         }
     }
 
+    private int ExecuteDefine(IReadOnlyList<Token> tokens, int pos, int end)
+    {
+        var dirTok = tokens[pos];
+        int p = pos + 1;
+        if (p >= end || tokens[p].Kind != TokenKind.Identifier)
+            throw new AssemblerException(dirTok.File, dirTok.Line, dirTok.Column, "Expected macro name after '#define'.");
+
+        var nameTok = tokens[p++];
+        string name = nameTok.Text;
+        List<string>? paramList = null;
+
+        // C preprocessor rule: '(' immediately adjacent to NAME (no whitespace) starts a function-like macro parameter list
+        if (p < end && tokens[p].IsSymbol("(") && tokens[p].Line == nameTok.Line && tokens[p].Column == nameTok.Column + nameTok.Text.Length)
+        {
+            int close = FindMatchingParen(tokens, p, end);
+            paramList = new List<string>();
+            int q = p + 1;
+            while (q < close)
+            {
+                if (tokens[q].Kind != TokenKind.Identifier)
+                    throw new AssemblerException(tokens[q].File, tokens[q].Line, tokens[q].Column, $"Expected parameter name in '#define {name}'.");
+                paramList.Add(tokens[q++].Text);
+                if (q < close && tokens[q].IsSymbol(",")) q++;
+            }
+            p = close + 1;
+        }
+
+        // Optional brace-delimited multi-statement body: #define NAME(a, b) { ... }
+        if (p < end && tokens[p].IsSymbol("{"))
+        {
+            int close = FindMatchingBrace(tokens, p, end);
+            var body = new List<Token>(close - p);
+            for (int k = p + 1; k < close; k++) body.Add(tokens[k]);
+            body.Add(new Token(TokenKind.EndOfFile, "", 0, 0, dirTok.File, dirTok.Line, dirTok.Column));
+            _defines[name] = new PreprocessorDefine { Name = name, Params = paramList, Body = body, HasBody = body.Count > 1 };
+            return close + 1;
+        }
+
+        // Single-line (or backslash-continued) body until NewLine
+        int lineEnd = FindStatementEnd(tokens, p, end);
+        var lineBody = new List<Token>(Math.Max(1, lineEnd - p + 1));
+        for (int k = p; k < lineEnd; k++) lineBody.Add(tokens[k]);
+        lineBody.Add(new Token(TokenKind.EndOfFile, "", 0, 0, dirTok.File, dirTok.Line, dirTok.Column));
+        _defines[name] = new PreprocessorDefine
+        {
+            Name = name,
+            Params = paramList,
+            Body = lineBody,
+            HasBody = lineEnd > p,
+        };
+        return lineEnd < end && tokens[lineEnd].Kind == TokenKind.NewLine ? lineEnd + 1 : lineEnd;
+    }
+
+    private void InvokePreprocessorDefine(PreprocessorDefine def, IReadOnlyList<Token> tokens, int argStart, int argEnd, Token callTok)
+    {
+        if (++_nestingDepth > _options.MaxNestingDepth)
+            throw new AssemblerException(callTok.File, callTok.Line, callTok.Column, $"Maximum macro nesting depth ({_options.MaxNestingDepth}) exceeded.");
+
+        var frame = new Dictionary<string, AsmValue>(StringComparer.Ordinal);
+        if (def.Params is not null)
+        {
+            int aStart = argStart;
+            int aEnd = argEnd;
+            if (aStart < aEnd && tokens[aStart].IsSymbol("("))
+            {
+                int close = FindMatchingParen(tokens, aStart, aEnd);
+                aStart++;
+                aEnd = close;
+            }
+            var argSlices = aStart < aEnd ? SplitTopLevelArgs(tokens, aStart, aEnd) : new List<(int, int)>();
+            if (argSlices.Count != def.Params.Count)
+                throw new AssemblerException(callTok.File, callTok.Line, callTok.Column,
+                    $"Macro '{def.Name}' expects {def.Params.Count} argument(s), got {argSlices.Count}.");
+
+            for (int i = 0; i < def.Params.Count; i++)
+            {
+                var outcome = ExpressionEvaluator.Evaluate(tokens, argSlices[i].Item1, argSlices[i].Item2, this);
+                if (!outcome.Resolved)
+                {
+                    _hadUnresolved = true;
+                    if (_isFinalPass)
+                        throw new AssemblerException(callTok.File, callTok.Line, callTok.Column, $"Undefined symbol '{outcome.UnresolvedSymbol}' in macro '{def.Name}' argument.");
+                    frame[def.Params[i]] = AsmValue.FromInt(0);
+                }
+                else
+                {
+                    frame[def.Params[i]] = outcome.Value;
+                }
+            }
+        }
+
+        PushUniqueScope();
+        _varScopes.Push(frame);
+        string prevGlobal = _currentGlobalLabel;
+        _currentGlobalLabel = QualifyName("__pp");
+        try
+        {
+            ExecuteTokens(def.Body, 0, def.Body.Count - 1);
+        }
+        finally
+        {
+            _currentGlobalLabel = prevGlobal;
+            _varScopes.Pop();
+            PopScope();
+            _nestingDepth--;
+        }
+    }
+
+    private string ExtractDiagnosticMessage(IReadOnlyList<Token> tokens, int start, int end, string fallback)
+    {
+        if (start >= end) return fallback;
+        // If single string or valid expression, evaluate it; otherwise join raw tokens (C-style `#error message without quotes`)
+        try
+        {
+            var mv = ExpressionEvaluator.Evaluate(tokens, start, end, this);
+            if (mv.Resolved)
+                return mv.Value.AsDisplayString();
+        }
+        catch (AssemblerException)
+        {
+            // Fall through to raw C-style token join
+        }
+
+        var sb = new StringBuilder();
+        for (int i = start; i < end; i++)
+        {
+            if (i > start) sb.Append(' ');
+            sb.Append(tokens[i].Text);
+        }
+        return sb.Length > 0 ? sb.ToString() : fallback;
+    }
+
     private void ExecuteInclude(IReadOnlyList<Token> tokens, int start, int end, Token dirTok)
     {
         if (start >= end)
@@ -2051,6 +2297,9 @@ internal sealed class AssemblerEngine : IEvalContext
             if (text is null)
                 throw new AssemblerException(dirTok.File, dirTok.Line, dirTok.Column, $"Include file '{path}' not found.");
         }
+
+        if (_importedOnce.Contains(resolvedPath))
+            return;
 
         if (!_activeIncludes.Add(resolvedPath))
             throw new AssemblerException(dirTok.File, dirTok.Line, dirTok.Column, $"Circular include detected: '{resolvedPath}'.");

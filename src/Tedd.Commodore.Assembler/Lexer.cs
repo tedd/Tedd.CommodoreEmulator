@@ -58,13 +58,13 @@ internal static class Lexer
     private static readonly HashSet<string> KnownDirectives = new(StringComparer.OrdinalIgnoreCase)
     {
         ".org", ".pc", ".target", ".cpu", ".illegal", ".bank", ".segment", ".zp", ".bss",
-        ".const", ".var", ".eval", ".equ",
+        ".const", ".var", ".eval", ".equ", ".define", ".undef",
         ".byte", ".db", ".sbyte", ".word", ".dw", ".wordbe", ".dwbe", ".dword", ".dd",
         ".lobytes", ".hibytes",
         ".text", ".ascii", ".asciiz", ".petscii", ".pet", ".petsciiz", ".screencode", ".scr", ".screencodez",
         ".encoding",
         ".res", ".dsb", ".fill", ".align", ".pad",
-        ".incbin", ".include", ".import",
+        ".incbin", ".include", ".import", ".importonce", ".pragma",
         ".payload", ".endpayload", ".emit", ".insert",
         ".pseudopc", ".realpc", ".relocate", ".endrelocate",
         ".basicupstart", ".basicupstart2", ".basicupstart128",
@@ -74,6 +74,14 @@ internal static class Lexer
         ".scope", ".endscope", ".namespace", ".endnamespace",
         ".struct", ".endstruct", ".enum", ".endenum",
         ".assert", ".error", ".warn", ".warning", ".print",
+        ".region", ".endregion",
+    };
+
+    private static readonly HashSet<string> HashPreprocessorDirectives = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "define", "undef", "include", "import", "importonce", "pragma",
+        "if", "ifdef", "ifndef", "elif", "elseif", "else", "endif",
+        "error", "warning", "warn", "print", "assert", "region", "endregion",
     };
 
     public static List<Token> Tokenize(string source, string fileName)
@@ -108,6 +116,41 @@ internal static class Lexer
             {
                 i++;
                 continue;
+            }
+
+            // Backslash line continuation: '\' followed by optional spaces/tabs and newline
+            if (c == '\\')
+            {
+                int k = i + 1;
+                while (k < source.Length && (source[k] == ' ' || source[k] == '\t')) k++;
+                if (k < source.Length && (source[k] == '\r' || source[k] == '\n'))
+                {
+                    if (source[k] == '\r' && k + 1 < source.Length && source[k + 1] == '\n') k++;
+                    i = k + 1;
+                    line++;
+                    lineStart = i;
+                    continue;
+                }
+            }
+
+            // C / KickAssembler '#' preprocessor directives at start of line (#define, #include, #ifdef, #importonce, #pragma, ...)
+            if (c == '#' && (tokens.Count == 0 || tokens[^1].Kind == TokenKind.NewLine))
+            {
+                int colHash = i - lineStart + 1;
+                int k = i + 1;
+                while (k < source.Length && (source[k] == ' ' || source[k] == '\t')) k++;
+                if (k < source.Length && IsIdentifierStart(source[k]))
+                {
+                    int kwStart = k;
+                    while (k < source.Length && IsIdentifierPart(source[k])) k++;
+                    string kw = source.Substring(kwStart, k - kwStart);
+                    if (HashPreprocessorDirectives.Contains(kw))
+                    {
+                        tokens.Add(new Token(TokenKind.Directive, "." + kw.ToLowerInvariant(), 0, 0, fileName, line, colHash));
+                        i = k;
+                        continue;
+                    }
+                }
             }
 
             // Comments: ';' or '//' to end of line, or '/* ... */'

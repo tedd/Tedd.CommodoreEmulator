@@ -18,7 +18,8 @@ A modern, zero-dependency, multi-pass **Commodore 64** and **Commodore 128** (MO
   - Mutable compile-time variables (`.var`, `.eval`, `:=`, `+=`, `-=`, `*=`, `/=`, `++`, `--`).
   - Integers, floating-point (`sin`, `cos`, `round`, `sqrt`, `pow`, `PI`, etc.), strings, lists (`[1, 2, 3]`), ternary `?:`, bitwise/logical operators, `<`/`>`/`^` byte extraction.
   - `.fill count, expr` with automatic `i` loop variable (e.g., sine tables).
-- **Modern Language Constructs**:
+- **Modern Language & Preprocessor Constructs**:
+  - C/KickAssembler `#` preprocessor: `#define` (object-like, function-like `#define ADD(a,b) ((a)+(b))`, brace-block multi-instruction macros, `\` line continuation), `#undef`, `#include`/`#import`, `#importonce`, `#pragma once`, `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/`#endif`, `#error`, `#warning`, `#region`/`#endregion`.
   - `.macro` / `.endmacro`, `.function` / `.endfunction`, `.if`/`.elif`/`.else`/`.endif`, `.ifdef`/`.ifndef`, `.for`, `.while`, `.rept`.
   - `.scope` / `.namespace`, local labels (`.loop:` / `@loop:`), anonymous labels (`+`, `++`, `-`, `--`, `!:`, `!+`, `!-`).
   - `.struct` / `.enum`, `.segment`, `.zp` / `.bss`, `.align`, `.pad`, `.lobytes`, `.hibytes`.

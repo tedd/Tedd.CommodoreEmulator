@@ -572,4 +572,102 @@ public class CommodoreAssemblerTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    // ------------------------------------------------------------------ C / KickAssembler '#' Preprocessor Directives
+
+    [Test]
+    public void HashPreprocessor_Define_Undef_FunctionMacros_And_Conditionals()
+    {
+        var result = CommodoreAssembler.Assemble("""
+            #include <c64.inc>
+            * = $1000
+
+            #define FEATURE_A
+            #define VALUE 10
+            #define MASK (1 << 3)
+            #define ADD(a, b) ((a) + (b))
+            #define MULTI_EXPR (1 + \
+                                2 + \
+                                3)
+            #define SET_BORDER(col) {
+                lda #col
+                sta VIC_BORDER
+            }
+            #define CLEAR_C clc
+
+            #ifdef FEATURE_A
+                lda #VALUE
+            #else
+                brk
+            #endif
+
+            #undef VALUE
+            #ifndef VALUE
+                #define VALUE 20
+            #endif
+
+            #if VALUE == 10
+                brk
+            #elif VALUE == 20
+                lda #VALUE
+            #else
+                brk
+            #endif
+
+                lda #MASK
+                lda #ADD(3, 4)
+                lda #MULTI_EXPR
+                CLEAR_C
+                SET_BORDER(COLOR_BLUE)
+                rts
+        """);
+
+        Assert.That(result.Bytes, Is.EqualTo(new byte[]
+        {
+            0xA9, 10,                // lda #10
+            0xA9, 20,                // lda #20 (after #undef + #define)
+            0xA9, 8,                 // lda #(1 << 3)
+            0xA9, 7,                 // lda #ADD(3, 4)
+            0xA9, 6,                 // lda #(1+2+3) with line continuation
+            0x18,                    // clc (CLEAR_C)
+            0xA9, 6, 0x8D, 0x20, 0xD0, // SET_BORDER(COLOR_BLUE)
+            0x60,                    // rts
+        }));
+    }
+
+    [Test]
+    public void HashPreprocessor_Include_ImportOnce_PragmaOnce_Error_And_Warning()
+    {
+        var resolver = new InMemoryFileResolver()
+            .AddText("once_a.inc", """
+                #pragma once
+                .byte $AA
+            """)
+            .AddText("once_b.inc", """
+                #importonce
+                .byte $BB
+            """);
+
+        var options = new AssemblerOptions { FileResolver = resolver };
+
+        var result = CommodoreAssembler.Assemble("""
+            * = $1000
+            #region Data
+            #include "once_a.inc"
+            #include "once_a.inc"
+            #import "once_b.inc"
+            #import "once_b.inc"
+            #warning Heads up unquoted warning
+            #endregion
+        """, options);
+
+        // Each file included twice, but emitted only once due to #pragma once / #importonce
+        Assert.That(result.Bytes, Is.EqualTo(new byte[] { 0xAA, 0xBB }));
+        Assert.That(result.Diagnostics, Has.Count.EqualTo(1));
+        Assert.That(result.Diagnostics[0].Severity, Is.EqualTo(DiagnosticSeverity.Warning));
+        Assert.That(result.Diagnostics[0].Message, Is.EqualTo("Heads up unquoted warning"));
+
+        var ex = Assert.Throws<AssemblerException>(() => CommodoreAssembler.Assemble("#error Unsupported platform"));
+        Assert.That(ex!.Detail, Is.EqualTo("Unsupported platform"));
+    }
 }
