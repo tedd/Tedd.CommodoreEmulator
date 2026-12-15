@@ -95,6 +95,7 @@ internal sealed class CompilationUnit
     public List<VarDeclStmt> Globals { get; } = new();
     public List<FunctionDecl> Functions { get; } = new();
     public List<EventHandlerDecl> Events { get; } = new();
+    public List<AsmStmt> TopLevelAsm { get; } = new();
 }
 
 internal sealed class StructDecl
@@ -293,8 +294,9 @@ internal sealed class ContinueStmt : Stmt
 
 internal sealed class AsmStmt : Stmt
 {
-    public List<string> Lines { get; }
-    public AsmStmt(List<string> lines, SourceSpan span) : base(span) => Lines = lines;
+    public string Source { get; }
+    public Dictionary<string, Semantics.VariableSymbol> VisibleSymbols { get; } = new();
+    public AsmStmt(string source, SourceSpan span) : base(span) => Source = source;
 }
 
 // Expressions

@@ -50,6 +50,10 @@ internal sealed class SemanticAnalyzer
         // Pass 5: Hardware event handlers (virtual zero-overhead events)
         AnalyzeEventHandlers(unit);
 
+        // Pass 6: Top-level inline asm blocks
+        foreach (var asm in unit.TopLevelAsm)
+            CaptureAsmSymbols(asm);
+
         if (_model.MainFunction is null)
         {
             _diagnostics.Error("C128E200", "Program does not define an entry point 'void main()'.",
@@ -547,9 +551,55 @@ internal sealed class SemanticAnalyzer
                     _diagnostics.Error("C128E230", "'continue' statement can only be used inside a loop.", co.Span);
                 break;
 
-            case AsmStmt:
+            case AsmStmt asm:
+                CaptureAsmSymbols(asm);
                 break;
         }
+    }
+
+    private void CaptureAsmSymbols(AsmStmt asm)
+    {
+        // Capture all globals first, then overlay enclosing local scopes (innermost wins)
+        foreach (var kv in _model.Globals)
+            asm.VisibleSymbols[kv.Key] = kv.Value;
+
+        var scopeList = _scopes.Reverse();
+        foreach (var scope in scopeList)
+            foreach (var kv in scope)
+                asm.VisibleSymbols[kv.Key] = kv.Value;
+
+        // Mark any visible variable or user function whose identifier appears in the asm source as used/reachable
+        foreach (var kv in asm.VisibleSymbols)
+        {
+            if (ContainsIdentifierWord(asm.Source, kv.Key))
+            {
+                kv.Value.ReadCount++;
+                kv.Value.WriteCount++;
+            }
+        }
+        foreach (var fn in _model.UserFunctions)
+        {
+            if (ContainsIdentifierWord(asm.Source, fn.Name))
+            {
+                fn.CallCount++;
+                fn.IsReachableFromMain = true;
+            }
+        }
+    }
+
+    private static bool ContainsIdentifierWord(string text, string word)
+    {
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(word)) return false;
+        int idx = 0;
+        while ((idx = text.IndexOf(word, idx, StringComparison.Ordinal)) >= 0)
+        {
+            bool leftOk = idx == 0 || !(char.IsLetterOrDigit(text[idx - 1]) || text[idx - 1] == '_');
+            int end = idx + word.Length;
+            bool rightOk = end >= text.Length || !(char.IsLetterOrDigit(text[end]) || text[end] == '_');
+            if (leftOk && rightOk) return true;
+            idx = end;
+        }
+        return false;
     }
 
     private void AnalyzeLocalVarDecl(VarDeclStmt v)

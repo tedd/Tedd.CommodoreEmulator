@@ -10,6 +10,7 @@ internal enum TokenKind
     CharLiteral,
     StringLiteral,
     ScreenStringLiteral, // @"HELLO" -> C128 screen codes
+    AsmBlockBody,        // raw { ... } body after `asm` keyword
 
     // Keywords
     KwVoid,

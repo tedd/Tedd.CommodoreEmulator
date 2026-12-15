@@ -65,6 +65,12 @@ internal sealed class Parser
                 continue;
             }
 
+            if (Current.Kind == TokenKind.KwAsm)
+            {
+                unit.TopLevelAsm.Add(ParseAsm());
+                continue;
+            }
+
             if (Current.Kind == TokenKind.KwStruct && Peek(1).Kind == TokenKind.Identifier && Peek(2).Kind == TokenKind.LBrace)
             {
                 unit.Structs.Add(ParseStructDecl());
@@ -512,23 +518,24 @@ internal sealed class Parser
     private AsmStmt ParseAsm()
     {
         var kw = Advance();
+        if (Current.Kind == TokenKind.AsmBlockBody)
+        {
+            var bodyTok = Advance();
+            Match(TokenKind.Semicolon); // optional trailing semicolon after asm { ... }
+            return new AsmStmt(bodyTok.StringValue ?? "", SourceSpan.Combine(kw.Span, bodyTok.Span));
+        }
+
         var lines = new List<string>();
-        Expect(TokenKind.LParen, "'(' after 'asm'");
+        Expect(TokenKind.LParen, "'(' or '{' after 'asm'");
         do
         {
-            var str = Expect(TokenKind.StringLiteral, "assembly instruction string literal");
-            if (!string.IsNullOrWhiteSpace(str.StringValue))
-            {
-                foreach (var part in str.StringValue!.Split(new[] { '\n', ';' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var trimmed = part.Trim();
-                    if (trimmed.Length > 0) lines.Add(trimmed);
-                }
-            }
+            var str = Expect(TokenKind.StringLiteral, "assembly source string literal");
+            if (!string.IsNullOrEmpty(str.StringValue))
+                lines.Add(str.StringValue!);
         } while (Match(TokenKind.Comma));
         Expect(TokenKind.RParen, "')' after asm arguments");
         var semi = Expect(TokenKind.Semicolon, "';' after asm statement");
-        return new AsmStmt(lines, SourceSpan.Combine(kw.Span, semi.Span));
+        return new AsmStmt(string.Join("\n", lines), SourceSpan.Combine(kw.Span, semi.Span));
     }
 
     // Expressions (precedence climbing)

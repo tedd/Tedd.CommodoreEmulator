@@ -82,6 +82,14 @@ internal sealed partial class CodeGenerator6502
             EmitFunction(fn);
         }
 
+        // Emit top-level inline assembly blocks (exporting their labels to function asm blocks)
+        if (unit.TopLevelAsm.Count > 0)
+        {
+            Emit(new AsmComment("=== Top-level inline assembly ==="));
+            foreach (var asm in unit.TopLevelAsm)
+                Emit(new AsmInlineBlock(asm.Source, asm.Span, asm.VisibleSymbols, exportLabels: true));
+        }
+
         // Emit on-demand runtime math helpers
         EmitRuntimeHelpers();
 
@@ -377,8 +385,7 @@ internal sealed partial class CodeGenerator6502
                 break;
 
             case AsmStmt asm:
-                foreach (var line in asm.Lines)
-                    Emit(new AsmRawLine(line));
+                Emit(new AsmInlineBlock(asm.Source, asm.Span, asm.VisibleSymbols));
                 break;
         }
     }

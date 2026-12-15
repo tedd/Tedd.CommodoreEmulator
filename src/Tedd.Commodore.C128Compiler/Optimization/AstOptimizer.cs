@@ -956,9 +956,16 @@ internal sealed class AstOptimizer
         ExprStmt e => new ExprStmt(CloneAndSubstituteExpr(e.Expression, map), e.Span),
         IfStmt i => new IfStmt(CloneAndSubstituteExpr(i.Condition, map), CloneAndSubstituteStmt(i.ThenBranch, map),
             i.ElseBranch is not null ? CloneAndSubstituteStmt(i.ElseBranch, map) : null, i.Span),
-        AsmStmt a => new AsmStmt(new List<string>(a.Lines), a.Span),
+        AsmStmt a => CloneAsmStmt(a),
         _ => stmt
     };
+
+    private static AsmStmt CloneAsmStmt(AsmStmt a)
+    {
+        var copy = new AsmStmt(a.Source, a.Span);
+        foreach (var kv in a.VisibleSymbols) copy.VisibleSymbols[kv.Key] = kv.Value;
+        return copy;
+    }
 
     private static int CountExprNodes(Expr e) => e switch
     {
@@ -1183,7 +1190,7 @@ internal sealed class AstOptimizer
         }
     }
 
-    private static void CollectCallsStmt(Stmt stmt, HashSet<FunctionSymbol> set)
+    private void CollectCallsStmt(Stmt stmt, HashSet<FunctionSymbol> set)
     {
         switch (stmt)
         {
@@ -1207,6 +1214,11 @@ internal sealed class AstOptimizer
                 foreach (var c in sw.Cases) foreach (var s in c.Statements) CollectCallsStmt(s, set);
                 break;
             case ReturnStmt r when r.Value is not null: CollectCallsExpr(r.Value, set); break;
+            case AsmStmt asm:
+                foreach (var fn in _model.UserFunctions)
+                    if (asm.Source.Contains(fn.Name, StringComparison.Ordinal))
+                        set.Add(fn);
+                break;
         }
     }
 

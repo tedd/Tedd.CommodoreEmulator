@@ -342,6 +342,13 @@ internal sealed class StaticAnalyzer
             case ContinueStmt:
                 return (false, true);
 
+            case AsmStmt asm:
+                // Inline assembly may initialize any visible local variable
+                foreach (var sym in asm.VisibleSymbols.Values)
+                    if (sym.Storage == StorageClass.Local)
+                        initialized.Add(sym);
+                return (false, false);
+
             default:
                 return (false, false);
         }

@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using Tedd.Commodore.Assembler;
 using Tedd.Commodore.C128Compiler.Diagnostics;
+using Tedd.Commodore.C128Compiler.Semantics;
 
 namespace Tedd.Commodore.C128Compiler.CodeGen;
 
@@ -105,23 +107,22 @@ internal sealed class MachineCodeEmitter
         [(AsmOp.TXS, AsmMode.Implied)] = 0x9A, [(AsmOp.TYA, AsmMode.Implied)] = 0x98,
     };
 
+    private readonly SemanticModel _model;
     private readonly CompilerOptions _options;
     private readonly DiagnosticBag _diagnostics;
     private readonly OptimizationStats _stats;
 
-    public MachineCodeEmitter(CompilerOptions options, DiagnosticBag diagnostics, OptimizationStats stats)
+    public MachineCodeEmitter(SemanticModel model, CompilerOptions options, DiagnosticBag diagnostics, OptimizationStats stats)
     {
+        _model = model;
         _options = options;
         _diagnostics = diagnostics;
         _stats = stats;
     }
 
     public (byte[] MachineCode, byte[] PrgBytes, ushort LoadAddress, ushort EntryPoint, string Listing, Dictionary<string, ushort> Symbols)
-        Emit(List<AsmItem> rawItems)
+        Emit(List<AsmItem> items)
     {
-        // Expand any inline asm(...) lines first
-        var items = ExpandRawLines(rawItems);
-
         ushort loadAddress = _options.EffectiveBaseAddress;
         byte[] basicStub = Array.Empty<byte>();
         ushort codeStart = loadAddress;
@@ -131,27 +132,99 @@ internal sealed class MachineCodeEmitter
             basicStub = BuildBasicStub(loadAddress, out codeStart);
         }
 
-        // Iteratively assign label addresses and relax any out-of-range relative branches
+        // Iteratively assign label addresses, assemble inline `asm` blocks via Tedd.Commodore.Assembler,
+        // and relax any out-of-range relative branches until layout converges.
         var labels = new Dictionary<string, ushort>(StringComparer.Ordinal);
-        bool relaxed;
-        int relaxPasses = 0;
+        var inlineExportedLabels = new Dictionary<string, ushort>(StringComparer.Ordinal);
+        var blockOwnSymbols = new Dictionary<AsmInlineBlock, HashSet<string>>();
+        bool hasInlineAsm = false;
+        foreach (var it in items)
+            if (it is AsmInlineBlock) { hasInlineAsm = true; break; }
+
+        bool layoutChanged;
+        int pass = 0;
+        const int maxPasses = 32;
         do
         {
-            relaxed = false;
+            layoutChanged = false;
+            var prevLabels = new Dictionary<string, ushort>(labels, StringComparer.Ordinal);
             labels.Clear();
+            foreach (var kv in inlineExportedLabels)
+                labels[kv.Key] = kv.Value;
+
             int pc = codeStart;
             foreach (var item in items)
             {
-                if (item is AsmLabel l) labels[l.Name] = (ushort)pc;
-                else if (item is AsmInstr ins) pc += InstructionSize(ins.Mode);
-                else if (item is AsmBytes b) pc += b.Data.Length;
+                if (item is AsmLabel l)
+                {
+                    labels[l.Name] = (ushort)pc;
+                }
+                else if (item is AsmInstr ins)
+                {
+                    pc += InstructionSize(ins.Mode);
+                }
+                else if (item is AsmBytes b)
+                {
+                    pc += b.Data.Length;
+                }
+                else if (item is AsmInlineBlock blk)
+                {
+                    int oldLen = blk.AssembledBytes.Length;
+                    bool isFirstPass = pass == 0;
+                    blockOwnSymbols.TryGetValue(blk, out var ownSyms);
+                    if (TryAssembleInlineBlock(blk, (ushort)pc, prevLabels, ownSyms, reportErrors: false, out var asmResult))
+                    {
+                        blk.AssembledBytes = asmResult.Bytes;
+                        blk.AssembledListing = asmResult.ToListing();
+
+                        // Track symbols defined in this block's own source (Line > 0) so we never feed them back into its own Defines
+                        if (ownSyms is null)
+                        {
+                            ownSyms = new HashSet<string>(StringComparer.Ordinal);
+                            blockOwnSymbols[blk] = ownSyms;
+                        }
+                        foreach (var symInfo in asmResult.SymbolDetails)
+                        {
+                            if (symInfo.Line > 0)
+                                ownSyms.Add(symInfo.Name);
+                        }
+
+                        if (blk.ExportLabels)
+                        {
+                            foreach (var symInfo in asmResult.SymbolDetails)
+                            {
+                                if (symInfo.Line > 0 && symInfo.IsLabel && !blk.VisibleSymbols.ContainsKey(symInfo.Name) && !_model.Functions.ContainsKey(symInfo.Name))
+                                    inlineExportedLabels[symInfo.Name] = (ushort)(symInfo.Value & 0xFFFF);
+                            }
+                        }
+                        if (blk.AssembledBytes.Length != oldLen || isFirstPass)
+                            layoutChanged = true;
+                    }
+                    pc += blk.AssembledBytes.Length;
+                }
             }
 
-            // Check branch distances
+            // Check if any label moved
+            if (!layoutChanged && prevLabels.Count != labels.Count)
+                layoutChanged = true;
+            else if (!layoutChanged)
+            {
+                foreach (var kv in labels)
+                {
+                    if (!prevLabels.TryGetValue(kv.Key, out ushort oldAddr) || oldAddr != kv.Value)
+                    {
+                        layoutChanged = true;
+                        break;
+                    }
+                }
+            }
+
+            // Check relative branch distances & relax out-of-range branches
             pc = codeStart;
             for (int i = 0; i < items.Count; i++)
             {
                 if (items[i] is AsmBytes b) { pc += b.Data.Length; continue; }
+                if (items[i] is AsmInlineBlock blk) { pc += blk.AssembledBytes.Length; continue; }
                 if (items[i] is not AsmInstr ins) continue;
                 int size = InstructionSize(ins.Mode);
                 if (ins.Mode == AsmMode.Relative && ins.Label is not null && labels.TryGetValue(ins.Label, out ushort target))
@@ -159,21 +232,46 @@ internal sealed class MachineCodeEmitter
                     int rel = target - (pc + 2);
                     if (rel < -128 || rel > 127)
                     {
-                        // Rewrite Bcc target -> B!cc __relax_skip; JMP target; __relax_skip:
-                        string skipLbl = $"__br_{relaxPasses}_{i}";
+                        string skipLbl = $"__br_{pass}_{i}";
                         var invOp = InvertBranch(ins.Op);
                         items[i] = new AsmInstr(invOp, AsmMode.Relative, label: skipLbl, comment: "long-branch relaxation");
                         items.Insert(i + 1, new AsmInstr(AsmOp.JMP, AsmMode.Absolute, label: ins.Label));
                         items.Insert(i + 2, new AsmLabel(skipLbl));
                         _stats.LongBranchesRelaxed++;
-                        relaxed = true;
+                        layoutChanged = true;
                         break;
                     }
                 }
                 pc += size;
             }
-            relaxPasses++;
-        } while (relaxed && relaxPasses < 64);
+            pass++;
+        } while (layoutChanged && pass < maxPasses);
+
+        // Final verification pass for inline asm blocks (now with converged labels & full error reporting)
+        if (hasInlineAsm)
+        {
+            int pc = codeStart;
+            foreach (var item in items)
+            {
+                if (item is AsmInstr ins) pc += InstructionSize(ins.Mode);
+                else if (item is AsmBytes b) pc += b.Data.Length;
+                else if (item is AsmInlineBlock blk)
+                {
+                    blockOwnSymbols.TryGetValue(blk, out var ownSyms);
+                    if (TryAssembleInlineBlock(blk, (ushort)pc, labels, ownSyms, reportErrors: true, out var asmResult))
+                    {
+                        blk.AssembledBytes = asmResult.Bytes;
+                        blk.AssembledListing = asmResult.ToListing();
+                        foreach (var d in asmResult.Diagnostics)
+                        {
+                            if (d.Severity == Assembler.DiagnosticSeverity.Warning)
+                                _diagnostics.Warning("C128W405", $"Inline assembler warning: {d.Message}", blk.Span);
+                        }
+                    }
+                    pc += blk.AssembledBytes.Length;
+                }
+            }
+        }
 
         // Final encoding pass + assembly listing
         var code = new List<byte>();
@@ -211,6 +309,17 @@ internal sealed class MachineCodeEmitter
                     if (!string.IsNullOrEmpty(b.Comment)) listing.Append($" ; {b.Comment}");
                     listing.AppendLine();
                     curPc += b.Data.Length;
+                    break;
+
+                case AsmInlineBlock blk:
+                    code.AddRange(blk.AssembledBytes);
+                    listing.AppendLine($"; --- inline asm (${curPc:X4}, {blk.AssembledBytes.Length} bytes) ---");
+                    if (!string.IsNullOrWhiteSpace(blk.AssembledListing))
+                    {
+                        foreach (var line in blk.AssembledListing.Replace("\r\n", "\n").Split('\n'))
+                            if (line.Length > 0) listing.AppendLine("  " + line);
+                    }
+                    curPc += blk.AssembledBytes.Length;
                     break;
 
                 case AsmInstr ins:
@@ -289,77 +398,90 @@ internal sealed class MachineCodeEmitter
         return (machineCode, prg, loadAddress, codeStart, listing.ToString(), labels);
     }
 
-    private List<AsmItem> ExpandRawLines(List<AsmItem> input)
+    private bool TryAssembleInlineBlock(
+        AsmInlineBlock blk,
+        ushort originPc,
+        Dictionary<string, ushort> knownLabels,
+        HashSet<string>? ownSymbols,
+        bool reportErrors,
+        out AssemblerResult result)
     {
-        var result = new List<AsmItem>(input.Count);
-        foreach (var item in input)
+        var asmOpts = new AssemblerOptions
         {
-            if (item is not AsmRawLine raw)
-            {
-                result.Add(item);
-                continue;
-            }
-            if (TryParseInlineAsm(raw.Line, out var parsed))
-                result.Add(parsed);
-            else
-                _diagnostics.Error("C128E404", $"Invalid inline assembly instruction: '{raw.Line}'.", SourceSpan.Synthetic);
-        }
-        return result;
-    }
+            Target = _options.Target == TargetPlatform.C64 ? TargetMachine.C64 : TargetMachine.C128,
+            DefaultOrigin = originPc,
+            SourceName = blk.Span.IsSynthetic ? _options.SourceName : blk.Span.FileName
+        };
 
-    private static bool TryParseInlineAsm(string line, out AsmItem item)
-    {
-        string trimmed = line.Trim();
-        if (trimmed.EndsWith(":", StringComparison.Ordinal))
+        // Export compiler labels (including functions and top-level asm labels), skipping any symbol defined by this block itself
+        foreach (var kv in knownLabels)
         {
-            item = new AsmLabel(trimmed.Substring(0, trimmed.Length - 1).Trim());
+            if (ownSymbols is not null && ownSymbols.Contains(kv.Key)) continue;
+            asmOpts.Defines[kv.Key] = kv.Value;
+        }
+
+        // Export user functions by their clean C name (e.g. `jsr my_func`)
+        foreach (var fn in _model.UserFunctions)
+        {
+            if (ownSymbols is not null && ownSymbols.Contains(fn.Name)) continue;
+            string fnLbl = $"fn_{fn.Name}";
+            asmOpts.Defines[fn.Name] = knownLabels.TryGetValue(fnLbl, out ushort fnAddr) ? fnAddr : 0x1000;
+        }
+
+        // Export all visible C variables, constants, hardware-mapped regs, ZP locals & RAM locals
+        foreach (var kv in blk.VisibleSymbols)
+        {
+            if (ownSymbols is not null && ownSymbols.Contains(kv.Key)) continue;
+            var sym = kv.Value;
+            if (sym.Storage == StorageClass.Constant && sym.CompileTimeValue.HasValue)
+            {
+                asmOpts.Defines[kv.Key] = sym.CompileTimeValue.Value;
+            }
+            else if (sym.Storage == StorageClass.AbsoluteHardware || sym.IsInZeroPage)
+            {
+                asmOpts.Defines[kv.Key] = sym.AllocatedAddress;
+            }
+            else
+            {
+                // RAM variable: use resolved label address, or 16-bit placeholder on pass 1 so absolute addressing is chosen
+                asmOpts.Defines[kv.Key] = knownLabels.TryGetValue(sym.UniqueLabel, out ushort addr) ? addr : 0x1000;
+            }
+        }
+
+        try
+        {
+            result = CommodoreAssembler.Assemble(blk.Source, asmOpts);
             return true;
         }
-
-        var parts = trimmed.Split(new[] { ' ', '\t' }, 2, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0 || !Enum.TryParse<AsmOp>(parts[0], ignoreCase: true, out var op))
+        catch (AssemblerException ex)
         {
-            item = new AsmComment(line);
+            if (reportErrors)
+            {
+                if (ex.Diagnostics.Count > 0)
+                {
+                    foreach (var d in ex.Diagnostics)
+                    {
+                        if (d.Severity == Assembler.DiagnosticSeverity.Error)
+                        {
+                            var span = blk.Span.IsSynthetic
+                                ? blk.Span
+                                : new SourceSpan(blk.Span.FileName,
+                                    blk.Span.StartLine + Math.Max(0, d.Line - 1),
+                                    Math.Max(1, d.Column),
+                                    blk.Span.StartLine + Math.Max(0, d.Line - 1),
+                                    Math.Max(1, d.Column) + 1);
+                            _diagnostics.Error("C128E404", $"Inline assembler error: {d.Message}", span);
+                        }
+                    }
+                }
+                else
+                {
+                    _diagnostics.Error("C128E404", $"Inline assembler error: {ex.Detail}", blk.Span);
+                }
+            }
+            result = null!;
             return false;
         }
-
-        if (parts.Length == 1)
-        {
-            var mode = Opcodes.ContainsKey((op, AsmMode.Implied)) ? AsmMode.Implied : AsmMode.Accumulator;
-            item = new AsmInstr(op, mode, isVolatile: true, comment: "inline asm");
-            return Opcodes.ContainsKey((op, mode));
-        }
-
-        string arg = parts[1].Trim();
-        if (arg.Equals("A", StringComparison.OrdinalIgnoreCase) && Opcodes.ContainsKey((op, AsmMode.Accumulator)))
-        {
-            item = new AsmInstr(op, AsmMode.Accumulator, isVolatile: true, comment: "inline asm");
-            return true;
-        }
-        if (arg.StartsWith("#", StringComparison.Ordinal) && TryParseAsmNumber(arg.Substring(1), out int imm))
-        {
-            item = new AsmInstr(op, AsmMode.Immediate, imm, isVolatile: true, comment: "inline asm");
-            return Opcodes.ContainsKey((op, AsmMode.Immediate));
-        }
-        if (TryParseAsmNumber(arg, out int addr))
-        {
-            var mode = addr <= 0xFF && Opcodes.ContainsKey((op, AsmMode.ZeroPage)) ? AsmMode.ZeroPage : AsmMode.Absolute;
-            item = new AsmInstr(op, mode, addr, isVolatile: true, comment: "inline asm");
-            return Opcodes.ContainsKey((op, mode));
-        }
-
-        item = new AsmComment(line);
-        return false;
-    }
-
-    private static bool TryParseAsmNumber(string s, out int value)
-    {
-        s = s.Trim();
-        if (s.StartsWith("$", StringComparison.Ordinal))
-            return int.TryParse(s.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
-        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-            return int.TryParse(s.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
-        return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
     }
 
     /// <summary>

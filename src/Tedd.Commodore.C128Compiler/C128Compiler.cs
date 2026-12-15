@@ -75,7 +75,7 @@ public static class C128Compiler
         }
 
         // 9. Machine Code & C64/C128 PRG Emission
-        var emitter = new MachineCodeEmitter(options, diagnostics, stats);
+        var emitter = new MachineCodeEmitter(model, options, diagnostics, stats);
         var (machineCode, prgBytes, loadAddr, entryPoint, listing, symbols) = emitter.Emit(asmItems);
 
         if (options.WarningsAsErrors)

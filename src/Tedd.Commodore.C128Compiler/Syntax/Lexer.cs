@@ -83,7 +83,18 @@ internal sealed class Lexer
                 break;
             }
 
-            tokens.Add(NextToken());
+            var tok = NextToken();
+            tokens.Add(tok);
+
+            // If `asm` is followed by `{`, capture the raw balanced `{ ... }` block directly for Tedd.Commodore.Assembler
+            if (tok.Kind == TokenKind.KwAsm)
+            {
+                SkipWhitespaceAndComments();
+                if (_pos < _source.Length && Peek() == '{')
+                {
+                    tokens.Add(LexAsmBlockBody());
+                }
+            }
         }
         return tokens;
     }
@@ -257,6 +268,73 @@ internal sealed class Lexer
                 _diagnostics.Error("C128E011", $"Unexpected character '{c}' (0x{(int)c:X2}).", MakeSpan(sl, sc, sp));
                 return new Token(TokenKind.Identifier, c.ToString(), MakeSpan(sl, sc, sp));
         }
+    }
+
+    private Token LexAsmBlockBody()
+    {
+        int sl = _line, sc = _col, sp = _pos;
+        Advance(); // consume opening '{'
+        int bodyStart = _pos;
+        int depth = 1;
+        int parenDepth = 0;
+        while (_pos < _source.Length && depth > 0)
+        {
+            char c = Peek();
+            if (c == '"' || c == '\'')
+            {
+                char quote = Advance();
+                while (_pos < _source.Length)
+                {
+                    char sc2 = Advance();
+                    if (sc2 == '\\' && _pos < _source.Length) Advance();
+                    else if (sc2 == quote) break;
+                }
+                continue;
+            }
+            if (c == '/' && Peek(1) == '/')
+            {
+                while (_pos < _source.Length && Peek() != '\n') Advance();
+                continue;
+            }
+            if (c == '/' && Peek(1) == '*')
+            {
+                Advance(); Advance();
+                while (_pos < _source.Length)
+                {
+                    if (Peek() == '*' && Peek(1) == '/') { Advance(); Advance(); break; }
+                    Advance();
+                }
+                continue;
+            }
+            if (c == '(') { parenDepth++; Advance(); continue; }
+            if (c == ')') { if (parenDepth > 0) parenDepth--; Advance(); continue; }
+            if (c == ';' && parenDepth == 0)
+            {
+                // Assembly line comment inside asm { ... } (outside directive parens like .for (var i=0; ...))
+                while (_pos < _source.Length && Peek() != '\n') Advance();
+                continue;
+            }
+            if (c == '{') { depth++; Advance(); continue; }
+            if (c == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    int bodyEnd = _pos;
+                    Advance(); // consume closing '}'
+                    string raw = _source.Substring(bodyStart, bodyEnd - bodyStart);
+                    return new Token(TokenKind.AsmBlockBody, raw, MakeSpan(sl, sc, sp), StringValue: raw);
+                }
+                Advance();
+                continue;
+            }
+            Advance();
+        }
+
+        _diagnostics.Error("C128E021", "Unterminated 'asm { ... }' block.", MakeSpan(sl, sc, sp),
+            "Add a closing '}' to end the inline assembly block.");
+        string partial = _source.Substring(bodyStart, _pos - bodyStart);
+        return new Token(TokenKind.AsmBlockBody, partial, MakeSpan(sl, sc, sp), StringValue: partial);
     }
 
     private Token LexIdentifierOrKeyword(int sl, int sc, int sp)

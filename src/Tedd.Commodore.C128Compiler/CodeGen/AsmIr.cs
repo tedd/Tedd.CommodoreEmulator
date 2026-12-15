@@ -69,10 +69,26 @@ internal sealed class AsmBytes : AsmItem
     }
 }
 
-internal sealed class AsmRawLine : AsmItem
+internal sealed class AsmInlineBlock : AsmItem
 {
-    public string Line { get; }
-    public AsmRawLine(string line) => Line = line;
+    public string Source { get; }
+    public Diagnostics.SourceSpan Span { get; }
+    public System.Collections.Generic.Dictionary<string, Semantics.VariableSymbol> VisibleSymbols { get; }
+    public bool ExportLabels { get; }
+    public byte[] AssembledBytes { get; set; } = System.Array.Empty<byte>();
+    public string AssembledListing { get; set; } = string.Empty;
+
+    public AsmInlineBlock(
+        string source,
+        Diagnostics.SourceSpan span,
+        System.Collections.Generic.Dictionary<string, Semantics.VariableSymbol> visibleSymbols,
+        bool exportLabels = false)
+    {
+        Source = source;
+        Span = span;
+        VisibleSymbols = visibleSymbols;
+        ExportLabels = exportLabels;
+    }
 }
 
 internal sealed class AsmInstr : AsmItem
