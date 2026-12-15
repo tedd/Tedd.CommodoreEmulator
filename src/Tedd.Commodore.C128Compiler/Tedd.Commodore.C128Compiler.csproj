@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="..\Package.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net11.0;netstandard2.1</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Tedd.Commodore.C128Compiler</RootNamespace>
+    <Description>Optimizing C-like language compiler targeting the Commodore 128 (MOS 8502/6502) with rich diagnostics, static analysis, IR optimizations, automatic zero-page allocation, peephole optimization, and C128 PRG/assembly output.</Description>
+    <PackageTags>$(PackageTags);compiler;c128;6502;8502;c-compiler;static-analysis;optimizer;prg</PackageTags>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,805 @@
+using System;
+using System.Collections.Generic;
+using Tedd.Commodore.C128Compiler.Diagnostics;
+
+namespace Tedd.Commodore.C128Compiler.Syntax;
+
+internal sealed class Parser
+{
+    private readonly List<Token> _tokens;
+    private readonly DiagnosticBag _diagnostics;
+    private int _pos;
+
+    public Parser(List<Token> tokens, DiagnosticBag diagnostics)
+    {
+        _tokens = tokens;
+        _diagnostics = diagnostics;
+    }
+
+    private Token Current => _pos < _tokens.Count ? _tokens[_pos] : _tokens[_tokens.Count - 1];
+    private Token Peek(int ahead) => _pos + ahead < _tokens.Count ? _tokens[_pos + ahead] : _tokens[_tokens.Count - 1];
+    private bool IsAtEnd => Current.Kind == TokenKind.EndOfFile;
+
+    private Token Advance()
+    {
+        var tok = Current;
+        if (!IsAtEnd) _pos++;
+        return tok;
+    }
+
+    private bool Match(TokenKind kind)
+    {
+        if (Current.Kind != kind) return false;
+        Advance();
+        return true;
+    }
+
+    private Token Expect(TokenKind kind, string description, string? hint = null)
+    {
+        if (Current.Kind == kind)
+            return Advance();
+
+        _diagnostics.Error("C128E100",
+            $"Expected {description}, but found '{FormatToken(Current)}'.",
+            Current.Span, hint);
+        return new Token(kind, "", Current.Span);
+    }
+
+    private static string FormatToken(Token t) =>
+        t.Kind == TokenKind.EndOfFile ? "end of file" : t.Text;
+
+    public CompilationUnit ParseCompilationUnit()
+    {
+        var unit = new CompilationUnit();
+        while (!IsAtEnd)
+        {
+            if (Current.Kind == TokenKind.Semicolon)
+            {
+                Advance();
+                continue;
+            }
+
+            if (Current.Kind == TokenKind.KwStruct && Peek(1).Kind == TokenKind.Identifier && Peek(2).Kind == TokenKind.LBrace)
+            {
+                unit.Structs.Add(ParseStructDecl());
+                continue;
+            }
+
+            if (LooksLikeTypeStart())
+            {
+                ParseTopLevelDecl(unit);
+            }
+            else
+            {
+                _diagnostics.Error("C128E101",
+                    $"Unexpected top-level token '{FormatToken(Current)}'. Expected a function, global variable, or struct declaration.",
+                    Current.Span, "Top-level declarations must start with a type (e.g., 'void', 'byte', 'word', 'int', 'const', 'struct').");
+                SynchronizeTopLevel();
+            }
+        }
+        return unit;
+    }
+
+    private StructDecl ParseStructDecl()
+    {
+        var start = Advance(); // struct
+        var name = Expect(TokenKind.Identifier, "struct name");
+        Expect(TokenKind.LBrace, "'{' to start struct body");
+        var fields = new List<StructFieldDecl>();
+        while (!IsAtEnd && Current.Kind != TokenKind.RBrace)
+        {
+            var fieldStart = Current.Span;
+            var fType = ParseType();
+            var fName = Expect(TokenKind.Identifier, "field name");
+            if (Match(TokenKind.LBracket))
+            {
+                var lenTok = Expect(TokenKind.IntLiteral, "array length");
+                Expect(TokenKind.RBracket, "']'");
+                fType = TypeRef.MakeArray(fType, (int)lenTok.IntValue, SourceSpan.Combine(fType.Span, Current.Span), fType.IsConst, fType.IsVolatile);
+            }
+            var semi = Expect(TokenKind.Semicolon, "';' after struct field");
+            fields.Add(new StructFieldDecl(fType, fName.Text, SourceSpan.Combine(fieldStart, semi.Span)));
+        }
+        var close = Expect(TokenKind.RBrace, "'}' to close struct definition");
+        Match(TokenKind.Semicolon);
+        return new StructDecl(name.Text, fields, SourceSpan.Combine(start.Span, close.Span));
+    }
+
+    private void ParseTopLevelDecl(CompilationUnit unit)
+    {
+        var startSpan = Current.Span;
+        bool isZp = false;
+        var type = ParseType(out isZp);
+        var nameTok = Expect(TokenKind.Identifier, "identifier");
+
+        if (Current.Kind == TokenKind.LParen)
+        {
+            if (isZp)
+                _diagnostics.Error("C128E102", "'zeropage' qualifier cannot be applied to a function.", startSpan);
+
+            Advance(); // (
+            var parameters = new List<ParamDecl>();
+            if (Current.Kind != TokenKind.RParen)
+            {
+                // Allow f(void)
+                if (Current.Kind == TokenKind.KwVoid && Peek(1).Kind == TokenKind.RParen)
+                {
+                    Advance();
+                }
+                else
+                {
+                    do
+                    {
+                        var pStart = Current.Span;
+                        var pType = ParseType();
+                        var pName = Expect(TokenKind.Identifier, "parameter name");
+                        parameters.Add(new ParamDecl(pType, pName.Text, SourceSpan.Combine(pStart, pName.Span)));
+                    } while (Match(TokenKind.Comma));
+                }
+            }
+            Expect(TokenKind.RParen, "')' after parameter list");
+            var body = ParseBlock();
+            unit.Functions.Add(new FunctionDecl(type, nameTok.Text, parameters, body, SourceSpan.Combine(startSpan, body.Span)));
+        }
+        else
+        {
+            var globalVar = FinishVarDecl(type, nameTok, isZp, startSpan);
+            unit.Globals.Add(globalVar);
+        }
+    }
+
+    private VarDeclStmt FinishVarDecl(TypeRef type, Token nameTok, bool isZp, SourceSpan startSpan)
+    {
+        if (Match(TokenKind.LBracket))
+        {
+            int length = -1;
+            if (Current.Kind != TokenKind.RBracket)
+            {
+                var lenExpr = ParseExpression();
+                if (lenExpr is IntLiteralExpr il)
+                    length = (int)il.Value;
+                else
+                    _diagnostics.Error("C128E103", "Array size must be an integer constant.", lenExpr.Span);
+            }
+            var rbrack = Expect(TokenKind.RBracket, "']'");
+            type = TypeRef.MakeArray(type, length, SourceSpan.Combine(type.Span, rbrack.Span), type.IsConst, type.IsVolatile);
+        }
+
+        Expr? absAddr = null;
+        if (Match(TokenKind.At))
+        {
+            absAddr = ParseExpression();
+        }
+
+        Expr? init = null;
+        if (Match(TokenKind.Assign))
+        {
+            init = Current.Kind == TokenKind.LBrace ? ParseArrayInitializer() : ParseExpression();
+        }
+
+        var semi = Expect(TokenKind.Semicolon, "';' after variable declaration",
+            "Did you forget a semicolon at the end of the declaration?");
+        return new VarDeclStmt(type, nameTok.Text, isZp, absAddr, init, SourceSpan.Combine(startSpan, semi.Span));
+    }
+
+    private ArrayInitExpr ParseArrayInitializer()
+    {
+        var open = Expect(TokenKind.LBrace, "'{'");
+        var elements = new List<Expr>();
+        if (Current.Kind != TokenKind.RBrace)
+        {
+            do
+            {
+                if (Current.Kind == TokenKind.RBrace) break; // allow trailing comma
+                elements.Add(ParseExpression());
+            } while (Match(TokenKind.Comma));
+        }
+        var close = Expect(TokenKind.RBrace, "'}'");
+        return new ArrayInitExpr(elements, SourceSpan.Combine(open.Span, close.Span));
+    }
+
+    private bool LooksLikeTypeStart(int offset = 0)
+    {
+        var k = Peek(offset).Kind;
+        return k is TokenKind.KwVoid or TokenKind.KwBool or TokenKind.KwByte or TokenKind.KwSByte
+            or TokenKind.KwWord or TokenKind.KwInt or TokenKind.KwChar or TokenKind.KwUnsigned
+            or TokenKind.KwSigned or TokenKind.KwConst or TokenKind.KwVolatile or TokenKind.KwZeroPage
+            or TokenKind.KwStruct;
+    }
+
+    private TypeRef ParseType() => ParseType(out _);
+
+    private TypeRef ParseType(out bool isZeroPage)
+    {
+        var startSpan = Current.Span;
+        bool isConst = false, isVolatile = false;
+        isZeroPage = false;
+
+        while (true)
+        {
+            if (Match(TokenKind.KwConst)) { isConst = true; continue; }
+            if (Match(TokenKind.KwVolatile)) { isVolatile = true; continue; }
+            if (Match(TokenKind.KwZeroPage)) { isZeroPage = true; continue; }
+            break;
+        }
+
+        TypeRef baseType;
+        if (Match(TokenKind.KwStruct))
+        {
+            var sName = Expect(TokenKind.Identifier, "struct type name");
+            baseType = TypeRef.MakeStruct(sName.Text, SourceSpan.Combine(startSpan, sName.Span), isConst, isVolatile);
+        }
+        else if (Match(TokenKind.KwUnsigned))
+        {
+            if (Match(TokenKind.KwChar) || Match(TokenKind.KwByte))
+                baseType = TypeRef.MakePrimitive(PrimitiveKind.U8, SourceSpan.Combine(startSpan, Current.Span), isConst, isVolatile);
+            else if (Match(TokenKind.KwInt) || Match(TokenKind.KwWord))
+                baseType = TypeRef.MakePrimitive(PrimitiveKind.U16, SourceSpan.Combine(startSpan, Current.Span), isConst, isVolatile);
+            else
+                baseType = TypeRef.MakePrimitive(PrimitiveKind.U16, SourceSpan.Combine(startSpan, Current.Span), isConst, isVolatile);
+        }
+        else if (Match(TokenKind.KwSigned))
+        {
+            if (Match(TokenKind.KwChar) || Match(TokenKind.KwSByte))
+                baseType = TypeRef.MakePrimitive(PrimitiveKind.I8, SourceSpan.Combine(startSpan, Current.Span), isConst, isVolatile);
+            else
+            {
+                Match(TokenKind.KwInt);
+                baseType = TypeRef.MakePrimitive(PrimitiveKind.I16, SourceSpan.Combine(startSpan, Current.Span), isConst, isVolatile);
+            }
+        }
+        else
+        {
+            var tok = Advance();
+            var prim = tok.Kind switch
+            {
+                TokenKind.KwVoid => PrimitiveKind.Void,
+                TokenKind.KwBool => PrimitiveKind.Bool,
+                TokenKind.KwByte or TokenKind.KwChar => PrimitiveKind.U8,
+                TokenKind.KwSByte => PrimitiveKind.I8,
+                TokenKind.KwWord => PrimitiveKind.U16,
+                TokenKind.KwInt => PrimitiveKind.I16,
+                _ => ReportInvalidType(tok)
+            };
+            baseType = TypeRef.MakePrimitive(prim, SourceSpan.Combine(startSpan, tok.Span), isConst, isVolatile);
+        }
+
+        while (Match(TokenKind.Star))
+        {
+            bool ptrConst = Match(TokenKind.KwConst);
+            bool ptrVol = Match(TokenKind.KwVolatile);
+            baseType = TypeRef.MakePointer(baseType, SourceSpan.Combine(startSpan, Current.Span), ptrConst, ptrVol);
+        }
+
+        return baseType;
+    }
+
+    private PrimitiveKind ReportInvalidType(Token tok)
+    {
+        _diagnostics.Error("C128E104", $"Expected a type name, but found '{FormatToken(tok)}'.", tok.Span);
+        return PrimitiveKind.U8;
+    }
+
+    private BlockStmt ParseBlock()
+    {
+        var open = Expect(TokenKind.LBrace, "'{'");
+        var stmts = new List<Stmt>();
+        while (!IsAtEnd && Current.Kind != TokenKind.RBrace)
+        {
+            if (Current.Kind == TokenKind.Semicolon)
+            {
+                Advance();
+                continue;
+            }
+            int before = _pos;
+            stmts.Add(ParseStatement());
+            if (_pos == before) Advance(); // safety net against infinite loop on malformed input
+        }
+        var close = Expect(TokenKind.RBrace, "'}'");
+        return new BlockStmt(stmts, SourceSpan.Combine(open.Span, close.Span));
+    }
+
+    private Stmt ParseStatement()
+    {
+        if (Current.Kind == TokenKind.LBrace) return ParseBlock();
+        if (Current.Kind == TokenKind.KwIf) return ParseIf();
+        if (Current.Kind == TokenKind.KwWhile) return ParseWhile();
+        if (Current.Kind == TokenKind.KwDo) return ParseDoWhile();
+        if (Current.Kind == TokenKind.KwFor) return ParseFor();
+        if (Current.Kind == TokenKind.KwSwitch) return ParseSwitch();
+        if (Current.Kind == TokenKind.KwReturn) return ParseReturn();
+        if (Current.Kind == TokenKind.KwBreak)
+        {
+            var tok = Advance();
+            var semi = Expect(TokenKind.Semicolon, "';' after 'break'");
+            return new BreakStmt(SourceSpan.Combine(tok.Span, semi.Span));
+        }
+        if (Current.Kind == TokenKind.KwContinue)
+        {
+            var tok = Advance();
+            var semi = Expect(TokenKind.Semicolon, "';' after 'continue'");
+            return new ContinueStmt(SourceSpan.Combine(tok.Span, semi.Span));
+        }
+        if (Current.Kind == TokenKind.KwAsm) return ParseAsm();
+
+        if (LooksLikeTypeStart())
+        {
+            var start = Current.Span;
+            var type = ParseType(out bool isZp);
+            var name = Expect(TokenKind.Identifier, "variable name");
+            return FinishVarDecl(type, name, isZp, start);
+        }
+
+        var expr = ParseExpression();
+        var end = Expect(TokenKind.Semicolon, "';' after expression",
+            "Every statement in C128C must end with a semicolon ';'.");
+        return new ExprStmt(expr, SourceSpan.Combine(expr.Span, end.Span));
+    }
+
+    private IfStmt ParseIf()
+    {
+        var kw = Advance();
+        Expect(TokenKind.LParen, "'(' after 'if'");
+        var cond = ParseExpression();
+        Expect(TokenKind.RParen, "')' after 'if' condition");
+        var thenBranch = ParseStatement();
+        Stmt? elseBranch = null;
+        if (Match(TokenKind.KwElse))
+            elseBranch = ParseStatement();
+        return new IfStmt(cond, thenBranch, elseBranch,
+            SourceSpan.Combine(kw.Span, (elseBranch ?? thenBranch).Span));
+    }
+
+    private WhileStmt ParseWhile()
+    {
+        var kw = Advance();
+        Expect(TokenKind.LParen, "'(' after 'while'");
+        var cond = ParseExpression();
+        Expect(TokenKind.RParen, "')' after 'while' condition");
+        var body = ParseStatement();
+        return new WhileStmt(cond, body, SourceSpan.Combine(kw.Span, body.Span));
+    }
+
+    private DoWhileStmt ParseDoWhile()
+    {
+        var kw = Advance();
+        var body = ParseStatement();
+        Expect(TokenKind.KwWhile, "'while' after 'do' body");
+        Expect(TokenKind.LParen, "'('");
+        var cond = ParseExpression();
+        Expect(TokenKind.RParen, "')'");
+        var semi = Expect(TokenKind.Semicolon, "';' after do-while statement");
+        return new DoWhileStmt(body, cond, SourceSpan.Combine(kw.Span, semi.Span));
+    }
+
+    private ForStmt ParseFor()
+    {
+        var kw = Advance();
+        Expect(TokenKind.LParen, "'(' after 'for'");
+        Stmt? init = null;
+        if (Current.Kind != TokenKind.Semicolon)
+        {
+            if (LooksLikeTypeStart())
+            {
+                var s = Current.Span;
+                var t = ParseType(out bool isZp);
+                var n = Expect(TokenKind.Identifier, "loop variable name");
+                init = FinishVarDecl(t, n, isZp, s);
+            }
+            else
+            {
+                var e = ParseExpression();
+                var semi = Expect(TokenKind.Semicolon, "';' after for-initializer");
+                init = new ExprStmt(e, SourceSpan.Combine(e.Span, semi.Span));
+            }
+        }
+        else
+        {
+            Advance();
+        }
+
+        Expr? cond = null;
+        if (Current.Kind != TokenKind.Semicolon)
+            cond = ParseExpression();
+        Expect(TokenKind.Semicolon, "';' after for-condition");
+
+        Expr? inc = null;
+        if (Current.Kind != TokenKind.RParen)
+            inc = ParseExpression();
+        Expect(TokenKind.RParen, "')' after for-clauses");
+
+        var body = ParseStatement();
+        return new ForStmt(init, cond, inc, body, SourceSpan.Combine(kw.Span, body.Span));
+    }
+
+    private SwitchStmt ParseSwitch()
+    {
+        var kw = Advance();
+        Expect(TokenKind.LParen, "'(' after 'switch'");
+        var expr = ParseExpression();
+        Expect(TokenKind.RParen, "')' after switch expression");
+        Expect(TokenKind.LBrace, "'{' to start switch body");
+
+        var cases = new List<SwitchCase>();
+        while (!IsAtEnd && Current.Kind != TokenKind.RBrace)
+        {
+            if (Match(TokenKind.KwCase))
+            {
+                var cStart = Current.Span;
+                var val = ParseExpression();
+                Expect(TokenKind.Colon, "':' after case value");
+                var stmts = new List<Stmt>();
+                while (!IsAtEnd && Current.Kind != TokenKind.KwCase && Current.Kind != TokenKind.KwDefault && Current.Kind != TokenKind.RBrace)
+                    stmts.Add(ParseStatement());
+                cases.Add(new SwitchCase(val, stmts, cStart));
+            }
+            else if (Match(TokenKind.KwDefault))
+            {
+                var dStart = Current.Span;
+                Expect(TokenKind.Colon, "':' after 'default'");
+                var stmts = new List<Stmt>();
+                while (!IsAtEnd && Current.Kind != TokenKind.KwCase && Current.Kind != TokenKind.KwDefault && Current.Kind != TokenKind.RBrace)
+                    stmts.Add(ParseStatement());
+                cases.Add(new SwitchCase(null, stmts, dStart));
+            }
+            else
+            {
+                _diagnostics.Error("C128E105", $"Expected 'case' or 'default' inside switch, found '{FormatToken(Current)}'.", Current.Span);
+                Advance();
+            }
+        }
+        var close = Expect(TokenKind.RBrace, "'}' to close switch");
+        return new SwitchStmt(expr, cases, SourceSpan.Combine(kw.Span, close.Span));
+    }
+
+    private ReturnStmt ParseReturn()
+    {
+        var kw = Advance();
+        Expr? val = null;
+        if (Current.Kind != TokenKind.Semicolon)
+            val = ParseExpression();
+        var semi = Expect(TokenKind.Semicolon, "';' after return statement");
+        return new ReturnStmt(val, SourceSpan.Combine(kw.Span, semi.Span));
+    }
+
+    private AsmStmt ParseAsm()
+    {
+        var kw = Advance();
+        var lines = new List<string>();
+        Expect(TokenKind.LParen, "'(' after 'asm'");
+        do
+        {
+            var str = Expect(TokenKind.StringLiteral, "assembly instruction string literal");
+            if (!string.IsNullOrWhiteSpace(str.StringValue))
+            {
+                foreach (var part in str.StringValue!.Split(new[] { '\n', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var trimmed = part.Trim();
+                    if (trimmed.Length > 0) lines.Add(trimmed);
+                }
+            }
+        } while (Match(TokenKind.Comma));
+        Expect(TokenKind.RParen, "')' after asm arguments");
+        var semi = Expect(TokenKind.Semicolon, "';' after asm statement");
+        return new AsmStmt(lines, SourceSpan.Combine(kw.Span, semi.Span));
+    }
+
+    // Expressions (precedence climbing)
+    private Expr ParseExpression() => ParseAssignment();
+
+    private Expr ParseAssignment()
+    {
+        var left = ParseTernary();
+        BinaryOp? compound = Current.Kind switch
+        {
+            TokenKind.Assign => null,
+            TokenKind.PlusAssign => BinaryOp.Add,
+            TokenKind.MinusAssign => BinaryOp.Sub,
+            TokenKind.StarAssign => BinaryOp.Mul,
+            TokenKind.SlashAssign => BinaryOp.Div,
+            TokenKind.PercentAssign => BinaryOp.Mod,
+            TokenKind.AmpAssign => BinaryOp.BitAnd,
+            TokenKind.PipeAssign => BinaryOp.BitOr,
+            TokenKind.CaretAssign => BinaryOp.BitXor,
+            TokenKind.LShiftAssign => BinaryOp.Shl,
+            TokenKind.RShiftAssign => BinaryOp.Shr,
+            _ => (BinaryOp?)(BinaryOp)(-1)
+        };
+
+        if (Current.Kind is TokenKind.Assign or TokenKind.PlusAssign or TokenKind.MinusAssign or TokenKind.StarAssign
+            or TokenKind.SlashAssign or TokenKind.PercentAssign or TokenKind.AmpAssign or TokenKind.PipeAssign
+            or TokenKind.CaretAssign or TokenKind.LShiftAssign or TokenKind.RShiftAssign)
+        {
+            Advance();
+            var right = ParseAssignment();
+            return new AssignExpr(left, compound, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+
+        return left;
+    }
+
+    private Expr ParseTernary()
+    {
+        var cond = ParseLogOr();
+        if (Match(TokenKind.Question))
+        {
+            var thenExpr = ParseExpression();
+            Expect(TokenKind.Colon, "':' in ternary expression");
+            var elseExpr = ParseTernary();
+            return new TernaryExpr(cond, thenExpr, elseExpr, SourceSpan.Combine(cond.Span, elseExpr.Span));
+        }
+        return cond;
+    }
+
+    private Expr ParseLogOr()
+    {
+        var left = ParseLogAnd();
+        while (Match(TokenKind.PipePipe))
+        {
+            var right = ParseLogAnd();
+            left = new BinaryExpr(BinaryOp.LogOr, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseLogAnd()
+    {
+        var left = ParseBitOr();
+        while (Match(TokenKind.AmpAmp))
+        {
+            var right = ParseBitOr();
+            left = new BinaryExpr(BinaryOp.LogAnd, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseBitOr()
+    {
+        var left = ParseBitXor();
+        while (Match(TokenKind.Pipe))
+        {
+            var right = ParseBitXor();
+            left = new BinaryExpr(BinaryOp.BitOr, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseBitXor()
+    {
+        var left = ParseBitAnd();
+        while (Match(TokenKind.Caret))
+        {
+            var right = ParseBitAnd();
+            left = new BinaryExpr(BinaryOp.BitXor, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseBitAnd()
+    {
+        var left = ParseEquality();
+        while (Match(TokenKind.Amp))
+        {
+            var right = ParseEquality();
+            left = new BinaryExpr(BinaryOp.BitAnd, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseEquality()
+    {
+        var left = ParseRelational();
+        while (Current.Kind is TokenKind.Equal or TokenKind.NotEqual)
+        {
+            var op = Advance().Kind == TokenKind.Equal ? BinaryOp.Eq : BinaryOp.Ne;
+            var right = ParseRelational();
+            left = new BinaryExpr(op, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseRelational()
+    {
+        var left = ParseShift();
+        while (Current.Kind is TokenKind.Less or TokenKind.LessEqual or TokenKind.Greater or TokenKind.GreaterEqual)
+        {
+            var op = Advance().Kind switch
+            {
+                TokenKind.Less => BinaryOp.Lt,
+                TokenKind.LessEqual => BinaryOp.Le,
+                TokenKind.Greater => BinaryOp.Gt,
+                _ => BinaryOp.Ge
+            };
+            var right = ParseShift();
+            left = new BinaryExpr(op, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseShift()
+    {
+        var left = ParseAdditive();
+        while (Current.Kind is TokenKind.LShift or TokenKind.RShift)
+        {
+            var op = Advance().Kind == TokenKind.LShift ? BinaryOp.Shl : BinaryOp.Shr;
+            var right = ParseAdditive();
+            left = new BinaryExpr(op, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseAdditive()
+    {
+        var left = ParseMultiplicative();
+        while (Current.Kind is TokenKind.Plus or TokenKind.Minus)
+        {
+            var op = Advance().Kind == TokenKind.Plus ? BinaryOp.Add : BinaryOp.Sub;
+            var right = ParseMultiplicative();
+            left = new BinaryExpr(op, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseMultiplicative()
+    {
+        var left = ParseUnary();
+        while (Current.Kind is TokenKind.Star or TokenKind.Slash or TokenKind.Percent)
+        {
+            var op = Advance().Kind switch
+            {
+                TokenKind.Star => BinaryOp.Mul,
+                TokenKind.Slash => BinaryOp.Div,
+                _ => BinaryOp.Mod
+            };
+            var right = ParseUnary();
+            left = new BinaryExpr(op, left, right, SourceSpan.Combine(left.Span, right.Span));
+        }
+        return left;
+    }
+
+    private Expr ParseUnary()
+    {
+        // C-style cast: (type)expr
+        if (Current.Kind == TokenKind.LParen && LooksLikeTypeStart(1))
+        {
+            var open = Advance();
+            var targetType = ParseType();
+            Expect(TokenKind.RParen, "')' after cast type");
+            var operand = ParseUnary();
+            return new CastExpr(targetType, operand, SourceSpan.Combine(open.Span, operand.Span));
+        }
+
+        if (Current.Kind == TokenKind.KwSizeOf)
+        {
+            var kw = Advance();
+            Expect(TokenKind.LParen, "'(' after 'sizeof'");
+            var targetType = ParseType();
+            var close = Expect(TokenKind.RParen, "')' after sizeof type");
+            return new SizeOfExpr(targetType, SourceSpan.Combine(kw.Span, close.Span));
+        }
+
+        if (Current.Kind is TokenKind.Minus or TokenKind.Plus or TokenKind.Tilde or TokenKind.Bang
+            or TokenKind.Star or TokenKind.Amp or TokenKind.PlusPlus or TokenKind.MinusMinus)
+        {
+            var tok = Advance();
+            var operand = ParseUnary();
+            if (tok.Kind == TokenKind.Plus) return operand;
+            var op = tok.Kind switch
+            {
+                TokenKind.Minus => UnaryOp.Negate,
+                TokenKind.Tilde => UnaryOp.BitNot,
+                TokenKind.Bang => UnaryOp.LogNot,
+                TokenKind.Star => UnaryOp.Deref,
+                TokenKind.Amp => UnaryOp.AddressOf,
+                TokenKind.PlusPlus => UnaryOp.PreInc,
+                _ => UnaryOp.PreDec
+            };
+            return new UnaryExpr(op, operand, SourceSpan.Combine(tok.Span, operand.Span));
+        }
+
+        return ParsePostfix();
+    }
+
+    private Expr ParsePostfix()
+    {
+        var expr = ParsePrimary();
+        while (true)
+        {
+            if (Match(TokenKind.LBracket))
+            {
+                var index = ParseExpression();
+                var close = Expect(TokenKind.RBracket, "']'");
+                expr = new IndexExpr(expr, index, SourceSpan.Combine(expr.Span, close.Span));
+            }
+            else if (Match(TokenKind.Dot))
+            {
+                var member = Expect(TokenKind.Identifier, "member name");
+                expr = new MemberExpr(expr, member.Text, isPointerArrow: false, SourceSpan.Combine(expr.Span, member.Span));
+            }
+            else if (Match(TokenKind.Arrow))
+            {
+                var member = Expect(TokenKind.Identifier, "member name");
+                expr = new MemberExpr(expr, member.Text, isPointerArrow: true, SourceSpan.Combine(expr.Span, member.Span));
+            }
+            else if (Current.Kind is TokenKind.PlusPlus or TokenKind.MinusMinus)
+            {
+                var tok = Advance();
+                var op = tok.Kind == TokenKind.PlusPlus ? UnaryOp.PostInc : UnaryOp.PostDec;
+                expr = new UnaryExpr(op, expr, SourceSpan.Combine(expr.Span, tok.Span));
+            }
+            else
+            {
+                break;
+            }
+        }
+        return expr;
+    }
+
+    private Expr ParsePrimary()
+    {
+        var tok = Current;
+        switch (tok.Kind)
+        {
+            case TokenKind.IntLiteral:
+            case TokenKind.CharLiteral:
+                Advance();
+                return new IntLiteralExpr(tok.IntValue, tok.Span);
+
+            case TokenKind.KwTrue:
+                Advance();
+                return new BoolLiteralExpr(true, tok.Span);
+
+            case TokenKind.KwFalse:
+                Advance();
+                return new BoolLiteralExpr(false, tok.Span);
+
+            case TokenKind.StringLiteral:
+                Advance();
+                return new StringLiteralExpr(tok.StringValue ?? "", false, tok.Span);
+
+            case TokenKind.ScreenStringLiteral:
+                Advance();
+                return new StringLiteralExpr(tok.StringValue ?? "", true, tok.Span);
+
+            case TokenKind.Identifier:
+                Advance();
+                if (Match(TokenKind.LParen))
+                {
+                    var args = new List<Expr>();
+                    if (Current.Kind != TokenKind.RParen)
+                    {
+                        do { args.Add(ParseExpression()); } while (Match(TokenKind.Comma));
+                    }
+                    var close = Expect(TokenKind.RParen, "')' after argument list");
+                    return new CallExpr(tok.Text, args, SourceSpan.Combine(tok.Span, close.Span));
+                }
+                return new IdentifierExpr(tok.Text, tok.Span);
+
+            case TokenKind.LParen:
+                Advance();
+                var inner = ParseExpression();
+                Expect(TokenKind.RParen, "')'");
+                return inner;
+
+            default:
+                _diagnostics.Error("C128E106", $"Expected an expression, but found '{FormatToken(tok)}'.", tok.Span);
+                Advance();
+                return new IntLiteralExpr(0, tok.Span);
+        }
+    }
+
+    private void SynchronizeTopLevel()
+    {
+        while (!IsAtEnd)
+        {
+            if (Current.Kind == TokenKind.Semicolon || Current.Kind == TokenKind.RBrace)
+            {
+                Advance();
+                return;
+            }
+            if (LooksLikeTypeStart())
+                return;
+            Advance();
+        }
+    }
+}
