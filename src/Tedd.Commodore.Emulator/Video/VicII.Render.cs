@@ -1,3 +1,10 @@
+using System;
+using System.Runtime.CompilerServices;
+#if NET5_0_OR_GREATER
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+#endif
 using Tedd.Commodore.Emulator.Machines;
 
 namespace Tedd.Commodore.Emulator.Video;
@@ -31,19 +38,112 @@ public sealed partial class VicII
         }
         int wrapAt = _lastX + 1;
 
-        byte r11 = _regs[0x11];
-        byte r16 = _regs[0x16];
+        byte[] regs = _regs;
+        byte r11 = regs[0x11];
+        byte r16 = regs[0x16];
         bool den = (r11 & 0x10) != 0;
-        int mode = ((r11 & 0x40) >> 4) | ((r11 & 0x20) >> 4) | ((r16 & 0x10) >> 4);   // ECM<<2 | BMM<<1 | MCM
-        int loadAt = 4 + (r16 & 7);                                                    // pixel at which the g-data is loaded
         bool csel = (r16 & 8) != 0;
         int left = csel ? DisplayWindowLeft40 : DisplayWindowLeft38;
         int right = csel ? DisplayWindowRight40 : DisplayWindowRight38;
+        int borderColor = regs[0x20];
+
+        uint[] frame = Frame;
+        uint[] palette = Palette;
+
+        bool noWrap = _cycle > 13 || x + 7 < wrapAt;
+        bool noBorderEdge = noWrap && (uint)(left - x) > 7u && (uint)(right - x) > 7u;
+
+        // Fast path: pure border cycle with no sprites, no graphics reload, and no border-edge crossing.
+        if (_mainBorder && _sprDisplayMask == 0 && !_fetchValid && !_prevValid && noBorderEdge)
+        {
+            _gShift = 0;
+            _gPair = 0;
+            uint borderRgba = palette[borderColor];
+#if NET8_0_OR_GREATER
+            ref uint fbRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(frame), (nuint)fb);
+            if (Vector256.IsHardwareAccelerated)
+            {
+                Vector256.Create(borderRgba).StoreUnsafe(ref fbRef);
+            }
+            else if (Vector128.IsHardwareAccelerated)
+            {
+                var v = Vector128.Create(borderRgba);
+                v.StoreUnsafe(ref fbRef);
+                v.StoreUnsafe(ref fbRef, 4);
+            }
+            else
+            {
+                frame.AsSpan(fb, 8).Fill(borderRgba);
+            }
+#else
+            frame.AsSpan(fb, 8).Fill(borderRgba);
+#endif
+            return;
+        }
+
+        int mode = ((r11 & 0x40) >> 4) | ((r11 & 0x20) >> 4) | ((r16 & 0x10) >> 4);   // ECM<<2 | BMM<<1 | MCM
+        int loadAt = 4 + (r16 & 7);                                                    // pixel at which the g-data is loaded
         bool rsel = (r11 & 8) != 0;
         int top = rsel ? DisplayWindowTop25 : DisplayWindowTop24;
         int bottom = rsel ? DisplayWindowBottom25 : DisplayWindowBottom24;
-        int borderColor = _regs[0x20];
-        int bg0 = _regs[0x21];
+        int bg0 = regs[0x21];
+
+#if NET5_0_OR_GREATER
+        ref uint dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(frame), (nuint)fb);
+        ref uint palRef = ref MemoryMarshal.GetArrayDataReference(palette);
+#endif
+
+        // Fast path: active standard text mode (mode 0) with no border edges and no sprites on this line.
+        if (mode == 0 && !_mainBorder && !_verticalBorder && _sprDisplayMask == 0 && noBorderEdge)
+        {
+            uint bg0Rgba = palette[bg0];
+            uint fgRgba = palette[_cLatch];
+            int gShift = _gShift;
+            bool gOdd = _gOdd;
+            int gPair = _gPair;
+            int loadPrev = loadAt - 8;
+
+            for (int p = 0; p < 8; p++)
+            {
+                if (p == loadAt)
+                {
+                    if (_fetchValid)
+                    {
+                        gShift = _fetchG;
+                        _vLatch = _fetchV;
+                        _cLatch = _fetchC;
+                        fgRgba = palette[_cLatch];
+                        gOdd = false;
+                    }
+                }
+                else if (p == loadPrev)
+                {
+                    if (_prevValid)
+                    {
+                        gShift = _prevG;
+                        _vLatch = _prevV;
+                        _cLatch = _prevC;
+                        fgRgba = palette[_cLatch];
+                        gOdd = false;
+                    }
+                }
+
+                if (!gOdd) gPair = (gShift >> 6) & 3;
+                uint px = (gShift & 0x80) != 0 ? fgRgba : bg0Rgba;
+                gShift = (gShift << 1) & 0xFF;
+                gOdd = !gOdd;
+#if NET5_0_OR_GREATER
+                Unsafe.Add(ref dstRef, (nuint)p) = px;
+#else
+                frame[fb + p] = px;
+#endif
+            }
+
+            _gShift = gShift;
+            _gOdd = gOdd;
+            _gPair = gPair;
+            return;
+        }
 
         for (int p = 0; p < 8; p++, x++)
         {
@@ -93,7 +193,7 @@ public sealed partial class VicII
                     if ((_cLatch & 8) != 0)
                     {
                         foreground = pair >= 2;
-                        color = pair switch { 0 => bg0, 1 => _regs[0x22], 2 => _regs[0x23], _ => _cLatch & 7 };
+                        color = pair switch { 0 => bg0, 1 => regs[0x22], 2 => regs[0x23], _ => _cLatch & 7 };
                     }
                     else
                     {
@@ -111,7 +211,7 @@ public sealed partial class VicII
                     break;
                 case 4: // ECM text mode (3.7.3.5): background color selected by the upper two bits of the char code
                     foreground = bit != 0;
-                    color = foreground ? _cLatch : _regs[0x21 + (_vLatch >> 6)];
+                    color = foreground ? _cLatch : regs[0x21 + (_vLatch >> 6)];
                     break;
                 case 5: // invalid text mode (3.7.3.6): black, foreground as in multicolor text mode
                     foreground = (_cLatch & 8) != 0 ? pair >= 2 : bit != 0;
@@ -134,7 +234,11 @@ public sealed partial class VicII
             if (_mainBorder)
                 color = borderColor;
 
-            Frame[fb + p] = Palette[color];
+#if NET5_0_OR_GREATER
+            Unsafe.Add(ref dstRef, (nuint)p) = Unsafe.Add(ref palRef, (nuint)(uint)color);
+#else
+            frame[fb + p] = palette[color];
+#endif
         }
     }
 
@@ -150,14 +254,24 @@ public sealed partial class VicII
         int mask = 0;
         int topSprite = -1;
         int topColor = 0;
-        byte mcReg = _regs[0x1C];
-        byte xeReg = _regs[0x1D];
+        byte[] regs = _regs;
+        byte mcReg = regs[0x1C];
+        byte xeReg = regs[0x1D];
 
+#if NET5_0_OR_GREATER
+        uint rem = (uint)_sprDisplayMask;
+        while (rem != 0)
+        {
+            int n = BitOperations.TrailingZeroCount(rem);
+            rem &= rem - 1;
+            int bitN = 1 << n;
+#else
         for (int n = 0; n < 8; n++)
         {
             int bitN = 1 << n;
             if ((_sprDisplayMask & bitN) == 0)
                 continue;
+#endif
             if (!_sprActive[n])
             {
                 if (_sprX[n] != x)
@@ -173,14 +287,14 @@ public sealed partial class VicII
             {
                 switch ((_sprShift[n] >> 22) & 3)
                 {
-                    case 1: c = _regs[0x25]; break;      // "01": sprite multicolor 0
-                    case 2: c = _regs[0x27 + n]; break;  // "10": sprite color
-                    case 3: c = _regs[0x26]; break;      // "11": sprite multicolor 1
+                    case 1: c = regs[0x25]; break;      // "01": sprite multicolor 0
+                    case 2: c = regs[0x27 + n]; break;  // "10": sprite color
+                    case 3: c = regs[0x26]; break;      // "11": sprite multicolor 1
                 }
             }
             else if ((_sprShift[n] & 0x800000) != 0)
             {
-                c = _regs[0x27 + n];
+                c = regs[0x27 + n];
             }
             if (c >= 0)
             {
@@ -207,15 +321,15 @@ public sealed partial class VicII
         if ((mask & (mask - 1)) != 0)
         {
             // 3.8.2: two or more sprites with non-transparent pixels at the same position.
-            if (_regs[0x1E] == 0) SetIrq(IrqSpriteSprite);
-            _regs[0x1E] |= (byte)mask;
+            if (regs[0x1E] == 0) SetIrq(IrqSpriteSprite);
+            regs[0x1E] |= (byte)mask;
         }
         if (foreground)
         {
             // 3.8.2: sprite pixel over a foreground graphics pixel (multicolor: only "10" and "11").
-            if (_regs[0x1F] == 0) SetIrq(IrqSpriteData);
-            _regs[0x1F] |= (byte)mask;
-            if ((_regs[0x1B] & (1 << topSprite)) != 0)
+            if (regs[0x1F] == 0) SetIrq(IrqSpriteData);
+            regs[0x1F] |= (byte)mask;
+            if ((regs[0x1B] & (1 << topSprite)) != 0)
                 return gfxColor;                                   // MxDP = 1: graphics in front of the sprite
         }
         return topColor;

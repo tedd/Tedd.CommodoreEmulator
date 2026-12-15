@@ -271,15 +271,22 @@ public abstract class CommodoreMachine
     public int RunFrame()
     {
         FrameDone = false;
+        int n = RunFrameCycles();
+        Frames++;
+        ServiceTypeAhead();
+        ServiceAutostart();
+        return n;
+    }
+
+    /// <summary>Inner per-cycle loop for <see cref="RunFrame"/>; sealed subclasses override to devirtualize <see cref="Clock"/>.</summary>
+    protected virtual int RunFrameCycles()
+    {
         int n = 0;
         while (!FrameDone)
         {
             Clock();
             n++;
         }
-        Frames++;
-        ServiceTypeAhead();
-        ServiceAutostart();
         return n;
     }
 

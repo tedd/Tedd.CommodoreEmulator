@@ -120,6 +120,8 @@ public sealed class Sid6581 : IClockable
     private readonly byte[] _regs = new byte[RegisterCount];
     private readonly WaveformGenerator[] _wave = new WaveformGenerator[3];
     private readonly EnvelopeGenerator[] _env = new EnvelopeGenerator[3];
+    private readonly WaveformGenerator _wave0, _wave1, _wave2;
+    private readonly EnvelopeGenerator _env0, _env1, _env2;
 
     // Filter/mixer registers.
     private int _fc;            // 11-bit cutoff
@@ -145,6 +147,8 @@ public sealed class Sid6581 : IClockable
             _wave[i] = new WaveformGenerator();
             _env[i] = new EnvelopeGenerator();
         }
+        _wave0 = _wave[0]; _wave1 = _wave[1]; _wave2 = _wave[2];
+        _env0 = _env[0]; _env1 = _env[1]; _env2 = _env[2];
         // Sync/ring modulation sources: voice 1 <- voice 3, voice 2 <- voice 1, voice 3 <- voice 2
         // (reSID sid.cc SID::SID: voice[0].set_sync_source(&voice[2]) etc.).
         _wave[0].SyncSource = _wave[2]; _wave[0].SyncDest = _wave[1];
@@ -298,22 +302,22 @@ public sealed class Sid6581 : IClockable
     /// </summary>
     public void Clock()
     {
-        _env[0].Clock();
-        _env[1].Clock();
-        _env[2].Clock();
+        _env0.Clock();
+        _env1.Clock();
+        _env2.Clock();
 
-        _wave[0].Clock();
-        _wave[1].Clock();
-        _wave[2].Clock();
+        _wave0.Clock();
+        _wave1.Clock();
+        _wave2.Clock();
 
-        _wave[0].Synchronize();
-        _wave[1].Synchronize();
-        _wave[2].Synchronize();
+        _wave0.Synchronize();
+        _wave1.Synchronize();
+        _wave2.Synchronize();
 
         // Voice output = (waveform - $800) * envelope (reSID voice.h Voice::output, without the DC offset).
-        float v1 = (_wave[0].Output() - 0x800) * _env[0].Level * VoiceScale;
-        float v2 = (_wave[1].Output() - 0x800) * _env[1].Level * VoiceScale;
-        float v3 = (_wave[2].Output() - 0x800) * _env[2].Level * VoiceScale;
+        float v1 = (_wave0.Output() - 0x800) * _env0.Level * VoiceScale;
+        float v2 = (_wave1.Output() - 0x800) * _env1.Level * VoiceScale;
+        float v3 = (_wave2.Output() - 0x800) * _env2.Level * VoiceScale;
 
         // "3 OFF" silences voice 3 only when it is not routed through the filter (reSID filter.h Filter::clock).
         if (_voice3Off && (_filt & FilterVoice3) == 0)
@@ -321,31 +325,37 @@ public sealed class Sid6581 : IClockable
 
         // Route each source into the filter (Vi) or straight to the mixer (Vnf).
         float vi = 0f, vnf = 0f;
-        if ((_filt & FilterVoice1) != 0) vi += v1; else vnf += v1;
-        if ((_filt & FilterVoice2) != 0) vi += v2; else vnf += v2;
-        if ((_filt & FilterVoice3) != 0) vi += v3; else vnf += v3;
-        if ((_filt & FilterExternal) != 0) vi += ExternalInput; else vnf += ExternalInput;
+        int filt = _filt;
+        if ((filt & FilterVoice1) != 0) vi += v1; else vnf += v1;
+        if ((filt & FilterVoice2) != 0) vi += v2; else vnf += v2;
+        if ((filt & FilterVoice3) != 0) vi += v3; else vnf += v3;
+        if ((filt & FilterExternal) != 0) vi += ExternalInput; else vnf += ExternalInput;
 
         // Two-integrator-loop state variable filter, one Euler step per cycle (reSID filter.h Filter::clock):
         //   Vhp = Vbp/Q - Vlp - Vi;  dVbp = -w0*Vhp*dt;  dVlp = -w0*Vbp*dt
-        float dVbp = _w0 * _vhp;
-        float dVlp = _w0 * _vbp;
-        _vbp -= dVbp;
-        _vlp -= dVlp;
-        _vhp = _vbp * _invQ - _vlp - vi;
-        if (_vbp > FilterStateLimit) _vbp = FilterStateLimit; else if (_vbp < -FilterStateLimit) _vbp = -FilterStateLimit;
-        if (_vlp > FilterStateLimit) _vlp = FilterStateLimit; else if (_vlp < -FilterStateLimit) _vlp = -FilterStateLimit;
-        if (_vhp > FilterStateLimit) _vhp = FilterStateLimit; else if (_vhp < -FilterStateLimit) _vhp = -FilterStateLimit;
+        float w0 = _w0;
+        float vbp = _vbp - w0 * _vhp;
+        float vlp = _vlp - w0 * _vbp;
+        float vhp = vbp * _invQ - vlp - vi;
+
+        // Flush subnormals to zero (< 1e-20f is -400 dB, far below 16-bit PCM) to prevent x86 denormal FP microcode stalls.
+        if (MathF.Abs(vbp) < 1e-20f) vbp = 0f;
+        if (MathF.Abs(vlp) < 1e-20f) vlp = 0f;
+        if (MathF.Abs(vhp) < 1e-20f) vhp = 0f;
+
+        _vbp = Math.Clamp(vbp, -FilterStateLimit, FilterStateLimit);
+        _vlp = Math.Clamp(vlp, -FilterStateLimit, FilterStateLimit);
+        _vhp = Math.Clamp(vhp, -FilterStateLimit, FilterStateLimit);
 
         // The selected filter outputs are summed unweighted (reSID filter.h Filter::output, verified by sampling
         // LP, BP and LP+BP on a real chip), added to the unfiltered voices and multiplied by the volume.
         float vf = 0f;
-        if ((_mode & 1) != 0) vf += _vlp;
-        if ((_mode & 2) != 0) vf += _vbp;
-        if ((_mode & 4) != 0) vf += _vhp;
+        int mode = _mode;
+        if ((mode & 1) != 0) vf += _vlp;
+        if ((mode & 2) != 0) vf += _vbp;
+        if ((mode & 4) != 0) vf += _vhp;
 
-        float o = (vnf + vf) * _outputScale;
-        _output = o > 1f ? 1f : (o < -1f ? -1f : o);
+        _output = Math.Clamp((vnf + vf) * _outputScale, -1f, 1f);
     }
 
     /// <summary>Current 24-bit phase accumulator of a voice (0..2), for tests and debuggers.</summary>

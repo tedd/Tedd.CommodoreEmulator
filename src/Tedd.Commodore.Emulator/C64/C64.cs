@@ -110,6 +110,18 @@ public sealed class C64 : CommodoreMachine
         ClockPeripherals();
     }
 
+    /// <inheritdoc />
+    protected override int RunFrameCycles()
+    {
+        int n = 0;
+        while (!FrameDone)
+        {
+            Clock();
+            n++;
+        }
+        return n;
+    }
+
     private void ClockScaledCpu()
     {
         double mult = SpeedMultiplier;
