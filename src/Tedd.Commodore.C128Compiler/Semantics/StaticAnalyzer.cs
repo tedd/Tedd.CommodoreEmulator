@@ -46,7 +46,7 @@ internal sealed class StaticAnalyzer
         // Check each user function
         foreach (var fn in _model.UserFunctions)
         {
-            if (_options.EnableStaticAnalysis && !fn.IsReachableFromMain && fn.Name != "main" && !fn.Name.StartsWith("_"))
+            if (_options.EnableStaticAnalysis && !fn.IsReachableFromMain && fn != _model.MainFunction && !fn.Name.StartsWith("_"))
             {
                 _diagnostics.Warning("C128W301", $"Function '{fn.Name}' is never called.", fn.Span,
                     "It will be stripped by dead-function elimination when optimizations are enabled.");
@@ -158,6 +158,9 @@ internal sealed class StaticAnalyzer
                 if (f.Condition is not null) foreach (var c in CollectCallsExpr(f.Condition)) yield return c;
                 if (f.Increment is not null) foreach (var c in CollectCallsExpr(f.Increment)) yield return c;
                 foreach (var c in CollectCalls(f.Body)) yield return c;
+                break;
+            case ForEachStmt fe when fe.LoweredFor is not null:
+                foreach (var c in CollectCalls(fe.LoweredFor)) yield return c;
                 break;
             case SwitchStmt sw:
                 foreach (var c in CollectCallsExpr(sw.Expression)) yield return c;
@@ -316,6 +319,9 @@ internal sealed class StaticAnalyzer
                     return (true, true);
                 return (false, false);
 
+            case ForEachStmt fe when fe.LoweredFor is not null:
+                return AnalyzeStmtFlow(fe.LoweredFor, initialized);
+
             case SwitchStmt sw:
                 AnalyzeExprFlow(sw.Expression, initialized);
                 bool hasDefault = false;
@@ -456,6 +462,7 @@ internal sealed class StaticAnalyzer
                 break;
 
             case MemberExpr m:
+                if (m.ResolvedConstValue.HasValue || m.ResolvedStaticSymbol is not null) break;
                 AnalyzeExprFlow(m.Target, initialized);
                 break;
 
@@ -491,7 +498,7 @@ internal sealed class StaticAnalyzer
         }
 
         // Shift count out of range
-        if (b.Op is BinaryOp.Shl or BinaryOp.Shr && _sema.TryEvalConstInt(b.Right, out long shift))
+        if (b.Op is BinaryOp.Shl or BinaryOp.Shr or BinaryOp.UShr && _sema.TryEvalConstInt(b.Right, out long shift))
         {
             int width = b.ResolvedType?.BitWidth ?? lt.BitWidth;
             if (shift < 0 || shift >= width)

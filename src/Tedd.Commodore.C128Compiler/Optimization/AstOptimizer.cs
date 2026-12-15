@@ -42,7 +42,7 @@ internal sealed class AstOptimizer
         {
             foreach (var fn in _model.UserFunctions)
             {
-                if (!fn.IsReachableFromMain && fn.Name != "main") continue;
+                if (!fn.IsReachableFromMain && fn != _model.MainFunction) continue;
                 if (fn.Declaration is not null)
                 {
                     var env = new Dictionary<VariableSymbol, long>();
@@ -61,7 +61,7 @@ internal sealed class AstOptimizer
         RecomputeReachability();
         foreach (var fn in _model.UserFunctions)
         {
-            if (!fn.IsReachableFromMain && fn.Name != "main")
+            if (!fn.IsReachableFromMain && fn != _model.MainFunction)
                 _stats.DeadFunctionsRemoved++;
         }
     }
@@ -77,6 +77,10 @@ internal sealed class AstOptimizer
                 stmts[i] = inlinedBlock;
                 _stats.FunctionsInlined++;
             }
+
+            // Lower foreach directly to its ForStmt so loop unrolling and constant propagation apply automatically!
+            if (stmts[i] is ForEachStmt { LoweredFor: not null } fe)
+                stmts[i] = fe.LoweredFor;
 
             // Fast-profile small constant-loop unrolling
             if (_options.Profile == OptimizationProfile.Fast && stmts[i] is ForStmt forStmt && TryUnrollForLoop(forStmt, out var unrolled))
@@ -391,6 +395,13 @@ internal sealed class AstOptimizer
                 return idx;
 
             case MemberExpr m:
+                if (m.ResolvedConstValue.HasValue)
+                {
+                    _stats.ConstantsFolded++;
+                    return MakeIntLit(m.ResolvedConstValue.Value, m.ResolvedType ?? C128Type.U8, m.Span);
+                }
+                if (m.ResolvedStaticSymbol is not null)
+                    return m;
                 m.Target = OptimizeExpr(m.Target, env);
                 return m;
 
@@ -442,7 +453,7 @@ internal sealed class AstOptimizer
         {
             switch (b.Op)
             {
-                case BinaryOp.Add or BinaryOp.Sub or BinaryOp.BitOr or BinaryOp.BitXor or BinaryOp.Shl or BinaryOp.Shr when rv == 0:
+                case BinaryOp.Add or BinaryOp.Sub or BinaryOp.BitOr or BinaryOp.BitXor or BinaryOp.Shl or BinaryOp.Shr or BinaryOp.UShr when rv == 0:
                     _stats.AlgebraicSimplifications++;
                     return b.Left;
 
@@ -779,7 +790,7 @@ internal sealed class AstOptimizer
     // -------------------------------------------------------------------------
     private bool ShouldInlineExprFunction(FunctionSymbol fn, Expr returnExpr)
     {
-        if (fn.Declaration is null || fn.Name == "main" || fn.Declaration.IsNoInline || _recursiveFunctions.Contains(fn))
+        if (fn.Declaration is null || fn == _model.MainFunction || fn.Declaration.IsNoInline || _recursiveFunctions.Contains(fn))
             return false;
 
         int cost = CountExprNodes(returnExpr);
@@ -828,7 +839,7 @@ internal sealed class AstOptimizer
         inlinedBlock = null!;
         if (call.ResolvedFunction is not { IsIntrinsic: false } fn || fn.Declaration is null || !fn.Type.IsVoid)
             return false;
-        if (fn.Name == "main" || fn.Declaration.IsNoInline || _recursiveFunctions.Contains(fn))
+        if (fn == _model.MainFunction || fn.Declaration.IsNoInline || _recursiveFunctions.Contains(fn))
             return false;
         if (fn.Locals.Count > 0 || call.Arguments.Count != fn.Parameters.Count)
             return false;
@@ -941,6 +952,8 @@ internal sealed class AstOptimizer
                 return new MemberExpr(CloneAndSubstituteExpr(m.Target, map), m.MemberName, m.IsPointerArrow, span)
                 {
                     ResolvedFieldOffset = m.ResolvedFieldOffset,
+                    ResolvedConstValue = m.ResolvedConstValue,
+                    ResolvedStaticSymbol = m.ResolvedStaticSymbol,
                     ResolvedType = m.ResolvedType
                 };
             case CastExpr cs:
@@ -1255,6 +1268,7 @@ internal sealed class AstOptimizer
         BinaryOp.BitXor => lv ^ rv,
         BinaryOp.Shl => lv << (int)rv,
         BinaryOp.Shr => lv >> (int)rv,
+        BinaryOp.UShr => (long)((ulong)(lv & 0xFFFF) >> (int)rv),
         BinaryOp.Eq => lv == rv ? 1 : 0,
         BinaryOp.Ne => lv != rv ? 1 : 0,
         BinaryOp.Lt => lv < rv ? 1 : 0,

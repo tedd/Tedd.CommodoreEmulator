@@ -20,6 +20,7 @@ internal sealed class TypeRef
     public TypeRef? Pointee { get; init; }
     public int? ArrayLength { get; init; }
     public TypeRef? ElementType { get; init; }
+    public bool IsVarInferred { get; init; }
     public bool IsConst { get; set; }
     public bool IsVolatile { get; set; }
     public SourceSpan Span { get; init; }
@@ -28,6 +29,9 @@ internal sealed class TypeRef
     public bool IsArray => ElementType is not null;
     public bool IsStruct => StructName is not null;
     public bool IsVoid => Primitive == PrimitiveKind.Void;
+
+    public static TypeRef MakeVar(SourceSpan span)
+        => new() { IsVarInferred = true, Span = span };
 
     public static TypeRef MakePrimitive(PrimitiveKind kind, SourceSpan span, bool isConst = false, bool isVolatile = false)
         => new() { Primitive = kind, Span = span, IsConst = isConst, IsVolatile = isVolatile };
@@ -89,8 +93,37 @@ internal sealed class EventHandlerDecl
     }
 }
 
+internal sealed class EnumMemberDecl
+{
+    public string Name { get; }
+    public Expr? Value { get; }
+    public SourceSpan Span { get; }
+
+    public EnumMemberDecl(string name, Expr? value, SourceSpan span)
+    {
+        Name = name;
+        Value = value;
+        Span = span;
+    }
+}
+
+internal sealed class EnumDecl
+{
+    public string Name { get; }
+    public List<EnumMemberDecl> Members { get; }
+    public SourceSpan Span { get; }
+
+    public EnumDecl(string name, List<EnumMemberDecl> members, SourceSpan span)
+    {
+        Name = name;
+        Members = members;
+        Span = span;
+    }
+}
+
 internal sealed class CompilationUnit
 {
+    public List<EnumDecl> Enums { get; } = new();
     public List<StructDecl> Structs { get; } = new();
     public List<VarDeclStmt> Globals { get; } = new();
     public List<FunctionDecl> Functions { get; } = new();
@@ -251,6 +284,22 @@ internal sealed class ForStmt : Stmt
     }
 }
 
+internal sealed class ForEachStmt : Stmt
+{
+    public TypeRef ItemType { get; }
+    public string ItemName { get; }
+    public Expr Collection { get; set; }
+    public Stmt Body { get; set; }
+    public ForStmt? LoweredFor { get; set; }
+    public ForEachStmt(TypeRef itemType, string itemName, Expr collection, Stmt body, SourceSpan span) : base(span)
+    {
+        ItemType = itemType;
+        ItemName = itemName;
+        Collection = collection;
+        Body = body;
+    }
+}
+
 internal sealed class SwitchCase
 {
     public Expr? MatchExpr { get; set; } // null => default
@@ -303,7 +352,7 @@ internal sealed class AsmStmt : Stmt
 internal enum BinaryOp
 {
     Add, Sub, Mul, Div, Mod,
-    BitAnd, BitOr, BitXor, Shl, Shr,
+    BitAnd, BitOr, BitXor, Shl, Shr, UShr,
     Eq, Ne, Lt, Le, Gt, Ge,
     LogAnd, LogOr
 }
@@ -414,6 +463,19 @@ internal sealed class TernaryExpr : Expr
     }
 }
 
+internal sealed class NewArrayExpr : Expr
+{
+    public TypeRef ElementType { get; }
+    public Expr? SizeExpr { get; }
+    public ArrayInitExpr? Initializer { get; }
+    public NewArrayExpr(TypeRef elementType, Expr? sizeExpr, ArrayInitExpr? initializer, SourceSpan span) : base(span)
+    {
+        ElementType = elementType;
+        SizeExpr = sizeExpr;
+        Initializer = initializer;
+    }
+}
+
 internal sealed class CallExpr : Expr
 {
     public string Callee { get; }
@@ -443,6 +505,8 @@ internal sealed class MemberExpr : Expr
     public string MemberName { get; }
     public bool IsPointerArrow { get; }
     public int ResolvedFieldOffset { get; set; }
+    public long? ResolvedConstValue { get; set; }
+    public Semantics.VariableSymbol? ResolvedStaticSymbol { get; set; }
     public MemberExpr(Expr target, string memberName, bool isPointerArrow, SourceSpan span) : base(span)
     {
         Target = target;

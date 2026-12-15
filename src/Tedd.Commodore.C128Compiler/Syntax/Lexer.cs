@@ -11,6 +11,7 @@ internal sealed class Lexer
     {
         ["void"] = TokenKind.KwVoid,
         ["bool"] = TokenKind.KwBool,
+        ["boolean"] = TokenKind.KwBool,
         ["byte"] = TokenKind.KwByte,
         ["u8"] = TokenKind.KwByte,
         ["uint8"] = TokenKind.KwByte,
@@ -20,6 +21,7 @@ internal sealed class Lexer
         ["int8"] = TokenKind.KwSByte,
         ["int8_t"] = TokenKind.KwSByte,
         ["word"] = TokenKind.KwWord,
+        ["ushort"] = TokenKind.KwWord,
         ["u16"] = TokenKind.KwWord,
         ["uint16"] = TokenKind.KwWord,
         ["uint16_t"] = TokenKind.KwWord,
@@ -32,10 +34,25 @@ internal sealed class Lexer
         ["unsigned"] = TokenKind.KwUnsigned,
         ["signed"] = TokenKind.KwSigned,
         ["const"] = TokenKind.KwConst,
+        ["final"] = TokenKind.KwFinal,
+        ["readonly"] = TokenKind.KwReadonly,
         ["volatile"] = TokenKind.KwVolatile,
         ["zeropage"] = TokenKind.KwZeroPage,
         ["zp"] = TokenKind.KwZeroPage,
         ["struct"] = TokenKind.KwStruct,
+        ["class"] = TokenKind.KwClass,
+        ["namespace"] = TokenKind.KwNamespace,
+        ["enum"] = TokenKind.KwEnum,
+        ["var"] = TokenKind.KwVar,
+        ["public"] = TokenKind.KwPublic,
+        ["private"] = TokenKind.KwPrivate,
+        ["internal"] = TokenKind.KwInternal,
+        ["protected"] = TokenKind.KwProtected,
+        ["static"] = TokenKind.KwStatic,
+        ["foreach"] = TokenKind.KwForEach,
+        ["in"] = TokenKind.KwIn,
+        ["new"] = TokenKind.KwNew,
+        ["null"] = TokenKind.KwNull,
         ["if"] = TokenKind.KwIf,
         ["else"] = TokenKind.KwElse,
         ["while"] = TokenKind.KwWhile,
@@ -258,6 +275,7 @@ internal sealed class Lexer
                 if (Peek() == '>')
                 {
                     Advance();
+                    if (Peek() == '>') { Advance(); return new Token(TokenKind.URShift, ">>>", MakeSpan(sl, sc, sp)); }
                     if (Peek() == '=') { Advance(); return new Token(TokenKind.RShiftAssign, ">>=", MakeSpan(sl, sc, sp)); }
                     return new Token(TokenKind.RShift, ">>", MakeSpan(sl, sc, sp));
                 }

@@ -67,7 +67,8 @@ internal sealed partial class CodeGenerator6502
         // Install zero-overhead hardware event handlers ONLY if declared
         EmitEventSetup();
 
-        Emit(new AsmInstr(AsmOp.JSR, AsmMode.Absolute, label: "fn_main", comment: "call main()"));
+        string mainLabel = $"fn_{SemanticAnalyzer.SanitizeLabel(_model.MainFunction!.Name)}";
+        Emit(new AsmInstr(AsmOp.JSR, AsmMode.Absolute, label: mainLabel, comment: $"call {_model.MainFunction.Name}()"));
         if (_options.MainReturnsWithRts)
             Emit(new AsmInstr(AsmOp.RTS, AsmMode.Implied, comment: "return to caller / BASIC"));
 
@@ -77,7 +78,7 @@ internal sealed partial class CodeGenerator6502
         // Emit functions
         foreach (var fn in _model.UserFunctions)
         {
-            if (_options.EnableOptimizations && !fn.IsReachableFromMain && fn.Name != "main")
+            if (_options.EnableOptimizations && !fn.IsReachableFromMain && fn != _model.MainFunction)
                 continue;
             EmitFunction(fn);
         }
@@ -138,7 +139,7 @@ internal sealed partial class CodeGenerator6502
         }
         foreach (var fn in _model.UserFunctions)
         {
-            if (_options.EnableOptimizations && !fn.IsReachableFromMain && fn.Name != "main") continue;
+            if (_options.EnableOptimizations && !fn.IsReachableFromMain && fn != _model.MainFunction) continue;
             allVars.AddRange(fn.Parameters);
             foreach (var loc in fn.Locals)
             {
@@ -314,7 +315,7 @@ internal sealed partial class CodeGenerator6502
     {
         _currentFunction = fn;
         Emit(new AsmComment($"--- function {fn.Type} {fn.Name}({string.Join(", ", fn.Parameters.Select(p => $"{p.Type} {p.Name}"))}) ---"));
-        Emit(new AsmLabel($"fn_{fn.Name}"));
+        Emit(new AsmLabel($"fn_{SemanticAnalyzer.SanitizeLabel(fn.Name)}"));
 
         EmitStmt(fn.Declaration!.Body);
 
@@ -359,6 +360,10 @@ internal sealed partial class CodeGenerator6502
 
             case ForStmt f:
                 EmitFor(f);
+                break;
+
+            case ForEachStmt fe when fe.LoweredFor is not null:
+                EmitFor(fe.LoweredFor);
                 break;
 
             case SwitchStmt sw:
@@ -822,10 +827,11 @@ internal sealed partial class CodeGenerator6502
         bool is16 = resType.Is16Bit;
 
         // Fast shift by constant
-        if (b.Op is BinaryOp.Shl or BinaryOp.Shr && b.Right is IntLiteralExpr shiftLit)
+        if (b.Op is BinaryOp.Shl or BinaryOp.Shr or BinaryOp.UShr && b.Right is IntLiteralExpr shiftLit)
         {
             EmitExpr(b.Left, resType);
-            EmitConstShift(b.Op == BinaryOp.Shl, (int)shiftLit.Value, is16, resType.IsSigned);
+            bool signedShift = b.Op == BinaryOp.Shr && resType.IsSigned;
+            EmitConstShift(b.Op == BinaryOp.Shl, (int)shiftLit.Value, is16, signedShift);
             return;
         }
 
@@ -918,6 +924,7 @@ internal sealed partial class CodeGenerator6502
                 break;
             case BinaryOp.Shl:
             case BinaryOp.Shr:
+            case BinaryOp.UShr:
                 string loop = NewLabel("sh8");
                 string done = NewLabel("sh8_end");
                 Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpR0L));
@@ -926,7 +933,7 @@ internal sealed partial class CodeGenerator6502
                 Emit(new AsmLabel(loop));
                 if (op == BinaryOp.Shl)
                     Emit(new AsmInstr(AsmOp.ASL, AsmMode.Accumulator));
-                else if (isSigned)
+                else if (op == BinaryOp.Shr && isSigned)
                 {
                     Emit(new AsmInstr(AsmOp.CMP, AsmMode.Immediate, 0x80));
                     Emit(new AsmInstr(AsmOp.ROR, AsmMode.Accumulator));
@@ -1000,6 +1007,7 @@ internal sealed partial class CodeGenerator6502
                 break;
             case BinaryOp.Shl:
             case BinaryOp.Shr:
+            case BinaryOp.UShr:
                 string loop = NewLabel("sh16");
                 string done = NewLabel("sh16_end");
                 Emit(new AsmInstr(AsmOp.LDY, AsmMode.ZeroPage, _zpR1L));
@@ -1010,7 +1018,7 @@ internal sealed partial class CodeGenerator6502
                     Emit(new AsmInstr(AsmOp.ASL, AsmMode.ZeroPage, _zpR0L));
                     Emit(new AsmInstr(AsmOp.ROL, AsmMode.ZeroPage, _zpR0H));
                 }
-                else if (isSigned)
+                else if (op == BinaryOp.Shr && isSigned)
                 {
                     Emit(new AsmInstr(AsmOp.LDA, AsmMode.ZeroPage, _zpR0H));
                     Emit(new AsmInstr(AsmOp.CMP, AsmMode.Immediate, 0x80));
@@ -1213,7 +1221,7 @@ internal sealed partial class CodeGenerator6502
             }
         }
 
-        Emit(new AsmInstr(AsmOp.JSR, AsmMode.Absolute, label: $"fn_{fn.Name}"));
+        Emit(new AsmInstr(AsmOp.JSR, AsmMode.Absolute, label: $"fn_{SemanticAnalyzer.SanitizeLabel(fn.Name)}"));
 
         // Restore caller's frame (preserving return value in A/X)
         if (isRecursiveCaller)
@@ -1490,6 +1498,16 @@ internal sealed partial class CodeGenerator6502
     private void EmitLoadMember(MemberExpr mem)
     {
         var fieldType = mem.ResolvedType!;
+        if (mem.ResolvedConstValue.HasValue)
+        {
+            EmitLoadConstant(mem.ResolvedConstValue.Value, fieldType.Is16Bit);
+            return;
+        }
+        if (mem.ResolvedStaticSymbol is not null)
+        {
+            EmitLoadVariable(mem.ResolvedStaticSymbol);
+            return;
+        }
         // Fast path: static struct variable
         if (!mem.IsPointerArrow && mem.Target is IdentifierExpr { ResolvedSymbol: VariableSymbol sv } && !sv.IsInZeroPage)
         {
@@ -1504,6 +1522,11 @@ internal sealed partial class CodeGenerator6502
 
     private void EmitStoreMember(MemberExpr mem, C128Type fieldType)
     {
+        if (mem.ResolvedStaticSymbol is not null)
+        {
+            EmitStoreVariable(mem.ResolvedStaticSymbol);
+            return;
+        }
         if (!mem.IsPointerArrow && mem.Target is IdentifierExpr { ResolvedSymbol: VariableSymbol sv } && !sv.IsInZeroPage)
         {
             Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, label: sv.UniqueLabel, labelOffset: mem.ResolvedFieldOffset, isVolatile: fieldType.IsVolatile));

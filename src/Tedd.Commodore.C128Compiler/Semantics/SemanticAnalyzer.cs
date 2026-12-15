@@ -28,6 +28,10 @@ internal sealed class SemanticAnalyzer
     {
         RegisterBuiltInIntrinsics();
 
+        // Pass 0: Enum declarations (compile-time constants)
+        foreach (var e in unit.Enums)
+            RegisterEnum(e);
+
         // Pass 1: Struct declarations
         foreach (var s in unit.Structs)
             RegisterStruct(s);
@@ -56,11 +60,40 @@ internal sealed class SemanticAnalyzer
 
         if (_model.MainFunction is null)
         {
-            _diagnostics.Error("C128E200", "Program does not define an entry point 'void main()'.",
-                SourceSpan.Synthetic, "Add 'void main() { ... }' to your program.");
+            _diagnostics.Error("C128E200", "Program does not define an entry point 'void main()' or 'static void Main()'.",
+                SourceSpan.Synthetic, "Add 'void main() { ... }' or 'public static void Main() { ... }' to your program.");
         }
 
         return _model;
+    }
+
+    private void RegisterEnum(EnumDecl decl)
+    {
+        if (_model.Enums.ContainsKey(decl.Name))
+        {
+            _diagnostics.Error("C128E201", $"Duplicate enum definition '{decl.Name}'.", decl.Span);
+            return;
+        }
+        var sym = new EnumSymbol(decl.Name, decl.Span);
+        long nextVal = 0;
+        foreach (var m in decl.Members)
+        {
+            if (sym.Members.ContainsKey(m.Name))
+            {
+                _diagnostics.Error("C128E202", $"Duplicate enum member '{m.Name}' in enum '{decl.Name}'.", m.Span);
+                continue;
+            }
+            if (m.Value is not null)
+            {
+                AnalyzeExpr(m.Value);
+                if (TryEvalConstInt(m.Value, out long v))
+                    nextVal = v;
+                else
+                    _diagnostics.Error("C128E211", $"Enum member '{decl.Name}.{m.Name}' value must be a compile-time constant.", m.Value.Span);
+            }
+            sym.Members[m.Name] = nextVal++;
+        }
+        _model.Enums[decl.Name] = sym;
     }
 
     private void RegisterBuiltInIntrinsics()
@@ -262,7 +295,7 @@ internal sealed class SemanticAnalyzer
             _diagnostics.Error("C128E212", $"Constant '{decl.Name}' must be initialized.", decl.Span);
         }
 
-        var sym = new VariableSymbol(decl.Name, type, storage, decl.IsZeroPage, decl.Span, $"g_{decl.Name}")
+        var sym = new VariableSymbol(decl.Name, type, storage, decl.IsZeroPage, decl.Span, $"g_{SanitizeLabel(decl.Name)}")
         {
             FixedAddress = fixedAddr,
             CompileTimeValue = constVal,
@@ -346,17 +379,20 @@ internal sealed class SemanticAnalyzer
             var pType = ResolveType(p.Type);
             if (pType.IsVoid)
                 _diagnostics.Error("C128E221", $"Parameter '{p.Name}' cannot have type 'void'.", p.Span);
-            fn.Parameters.Add(new VariableSymbol(p.Name, pType, StorageClass.Parameter, false, p.Span, $"p_{decl.Name}_{p.Name}"));
+            fn.Parameters.Add(new VariableSymbol(p.Name, pType, StorageClass.Parameter, false, p.Span, $"p_{SanitizeLabel(decl.Name)}_{p.Name}"));
         }
 
         _model.Functions[decl.Name] = fn;
         _model.UserFunctions.Add(fn);
-        if (decl.Name == "main")
+        if (string.Equals(decl.Name, "main", StringComparison.OrdinalIgnoreCase) ||
+            decl.Name.EndsWith(".main", StringComparison.OrdinalIgnoreCase))
         {
             _model.MainFunction = fn;
             fn.IsReachableFromMain = true;
         }
     }
+
+    internal static string SanitizeLabel(string name) => name.Replace('.', '_');
 
     private void AnalyzeEventHandlers(CompilationUnit unit)
     {
@@ -481,6 +517,10 @@ internal sealed class SemanticAnalyzer
                 PopScope();
                 break;
 
+            case ForEachStmt fe:
+                AnalyzeForEach(fe);
+                break;
+
             case SwitchStmt sw:
                 var swType = AnalyzeExpr(sw.Expression);
                 if (!swType.IsNumeric)
@@ -602,6 +642,32 @@ internal sealed class SemanticAnalyzer
         return false;
     }
 
+    private void AnalyzeForEach(ForEachStmt fe)
+    {
+        var collType = AnalyzeExpr(fe.Collection);
+        if (!collType.IsArray || collType.ArrayLength < 0)
+        {
+            _diagnostics.Error("C128E258", $"'foreach' requires a fixed-size array, got '{collType}'.", fe.Collection.Span);
+            return;
+        }
+
+        string idxName = $"__fe_i_{_localCounter++}";
+        var idxTypeRef = TypeRef.MakePrimitive(collType.ArrayLength <= 255 ? PrimitiveKind.U8 : PrimitiveKind.U16, fe.Span);
+        var idxInit = new VarDeclStmt(idxTypeRef, idxName, false, null, new IntLiteralExpr(0, fe.Span), fe.Span);
+        var idxCond = new BinaryExpr(BinaryOp.Lt, new IdentifierExpr(idxName, fe.Span), new IntLiteralExpr(collType.ArrayLength, fe.Span), fe.Span);
+        var idxInc = new UnaryExpr(UnaryOp.PostInc, new IdentifierExpr(idxName, fe.Span), fe.Span);
+        var elemDecl = new VarDeclStmt(fe.ItemType, fe.ItemName, false, null,
+            new IndexExpr(fe.Collection, new IdentifierExpr(idxName, fe.Span), fe.Span), fe.Span);
+
+        var bodyStmts = new List<Stmt> { elemDecl };
+        if (fe.Body is BlockStmt blk) bodyStmts.AddRange(blk.Statements);
+        else bodyStmts.Add(fe.Body);
+
+        var lowered = new ForStmt(idxInit, idxCond, idxInc, new BlockStmt(bodyStmts, fe.Body.Span), fe.Span);
+        fe.LoweredFor = lowered;
+        AnalyzeStmt(lowered);
+    }
+
     private void AnalyzeLocalVarDecl(VarDeclStmt v)
     {
         var currentScope = _scopes.Peek();
@@ -611,7 +677,24 @@ internal sealed class SemanticAnalyzer
             return;
         }
 
-        var type = ResolveType(v.Type);
+        C128Type type;
+        if (v.Type.IsVarInferred)
+        {
+            if (v.Initializer is null)
+            {
+                _diagnostics.Error("C128E259", $"Implicitly typed variable 'var {v.Name}' must be initialized.", v.Span);
+                type = C128Type.U8;
+            }
+            else
+            {
+                type = AnalyzeExpr(v.Initializer).Unqualified();
+            }
+        }
+        else
+        {
+            type = ResolveType(v.Type);
+        }
+
         if (type.IsVoid)
             _diagnostics.Error("C128E205", $"Variable '{v.Name}' cannot have type 'void'.", v.Span);
 
@@ -623,7 +706,7 @@ internal sealed class SemanticAnalyzer
 
         if (v.Initializer is not null)
         {
-            var initType = AnalyzeExpr(v.Initializer);
+            var initType = v.Type.IsVarInferred ? type : AnalyzeExpr(v.Initializer);
             if (!type.IsAssignableFrom(initType))
                 _diagnostics.Error("C128E210", $"Cannot initialize '{v.Name}' of type '{type}' with value of type '{initType}'.", v.Initializer.Span);
 
@@ -638,7 +721,7 @@ internal sealed class SemanticAnalyzer
             _diagnostics.Error("C128E212", $"Constant '{v.Name}' must be initialized.", v.Span);
         }
 
-        string ownerName = _currentFunction?.Name ?? $"ev_{_currentEvent?.EventName}";
+        string ownerName = SanitizeLabel(_currentFunction?.Name ?? $"ev_{_currentEvent?.EventName}");
         string label = $"l_{ownerName}_{v.Name}_{_localCounter++}";
         var sym = new VariableSymbol(v.Name, type, storage, v.IsZeroPage, v.Span, label)
         {
@@ -675,7 +758,7 @@ internal sealed class SemanticAnalyzer
             TernaryExpr t => AnalyzeTernary(t),
             CallExpr c => AnalyzeCall(c),
             IndexExpr idx => AnalyzeIndex(idx),
-            MemberExpr mem => AnalyzeMember(mem),
+            MemberExpr mem => AnalyzeMember(mem, isWriteTarget),
             CastExpr cast => AnalyzeCast(cast),
             SizeOfExpr sz => AnalyzeSizeOf(sz),
             ArrayInitExpr => C128Type.Void,
@@ -825,6 +908,19 @@ internal sealed class SemanticAnalyzer
     {
         if (!_model.Functions.TryGetValue(c.Callee, out var fn))
         {
+            // Also check enclosing class scope (e.g. calling Helper() from Program.Main() or MyClass.Method())
+            if (_currentFunction is not null)
+            {
+                int dot = _currentFunction.Name.IndexOf('.');
+                if (dot > 0)
+                {
+                    string qualified = _currentFunction.Name.Substring(0, dot + 1) + c.Callee;
+                    _model.Functions.TryGetValue(qualified, out fn);
+                }
+            }
+        }
+        if (fn is null)
+        {
             string? suggestion = DiagnosticBag.FindClosestMatch(c.Callee, _model.Functions.Keys);
             string? hint = suggestion is not null ? $"Did you mean '{suggestion}(...)'?" : null;
             _diagnostics.Error("C128E245", $"Undefined function '{c.Callee}'.", c.Span, hint);
@@ -894,9 +990,47 @@ internal sealed class SemanticAnalyzer
         return C128Type.U8;
     }
 
-    private C128Type AnalyzeMember(MemberExpr mem)
+    private C128Type AnalyzeMember(MemberExpr mem, bool isWriteTarget = false)
     {
+        // 1. Enum member access: `Direction.Up` (zero-overhead compile-time constant!)
+        if (!mem.IsPointerArrow && mem.Target is IdentifierExpr enumId && _model.Enums.TryGetValue(enumId.Name, out var enumSym))
+        {
+            if (enumSym.Members.TryGetValue(mem.MemberName, out long val))
+            {
+                mem.ResolvedConstValue = val;
+                return InferIntLiteralType(val);
+            }
+            string? sug = DiagnosticBag.FindClosestMatch(mem.MemberName, enumSym.Members.Keys);
+            _diagnostics.Error("C128E253", $"Enum '{enumSym.Name}' has no member named '{mem.MemberName}'.",
+                mem.Span, sug is not null ? $"Did you mean '{sug}'?" : null);
+            return C128Type.U8;
+        }
+
+        // 2. Static class field/const access: `Config.Speed`
+        if (!mem.IsPointerArrow && mem.Target is IdentifierExpr clsId)
+        {
+            string qualified = $"{clsId.Name}.{mem.MemberName}";
+            if (_model.Globals.TryGetValue(qualified, out var staticSym))
+            {
+                mem.ResolvedStaticSymbol = staticSym;
+                if (isWriteTarget) staticSym.WriteCount++;
+                else staticSym.ReadCount++;
+                if (staticSym.Storage == StorageClass.Constant && staticSym.CompileTimeValue.HasValue)
+                    mem.ResolvedConstValue = staticSym.CompileTimeValue.Value;
+                return staticSym.Type;
+            }
+        }
+
         var targetType = AnalyzeExpr(mem.Target);
+
+        // 3. C#/Java array length property: `arr.Length` or `arr.length` (compile-time constant!)
+        if (!mem.IsPointerArrow && targetType.IsArray &&
+            (mem.MemberName == "Length" || mem.MemberName == "length"))
+        {
+            mem.ResolvedConstValue = targetType.ArrayLength;
+            return targetType.ArrayLength <= 255 ? C128Type.U8 : C128Type.U16;
+        }
+
         StructSymbol? st = null;
         if (mem.IsPointerArrow)
         {
@@ -976,7 +1110,15 @@ internal sealed class SemanticAnalyzer
         foreach (var scope in _scopes)
             if (scope.TryGetValue(name, out var sym))
                 return sym;
-        return _model.Globals.TryGetValue(name, out var g) ? g : null;
+        if (_model.Globals.TryGetValue(name, out var g))
+            return g;
+        if (_currentFunction is not null)
+        {
+            int dot = _currentFunction.Name.IndexOf('.');
+            if (dot > 0 && _model.Globals.TryGetValue(_currentFunction.Name.Substring(0, dot + 1) + name, out var cg))
+                return cg;
+        }
+        return null;
     }
 
     public C128Type ResolveType(TypeRef typeRef)
@@ -989,9 +1131,13 @@ internal sealed class SemanticAnalyzer
 
         if (typeRef.IsStruct)
         {
+            // Enums are represented as 8-bit/16-bit integer values with zero overhead
+            if (_model.Enums.ContainsKey(typeRef.StructName!))
+                return C128Type.U8.WithQualifiers(typeRef.IsConst, typeRef.IsVolatile);
+
             if (!_model.Structs.TryGetValue(typeRef.StructName!, out var s))
             {
-                _diagnostics.Error("C128E257", $"Unknown struct type '{typeRef.StructName}'.", typeRef.Span);
+                _diagnostics.Error("C128E257", $"Unknown type '{typeRef.StructName}'.", typeRef.Span);
                 return C128Type.U8;
             }
             return C128Type.StructOf(s, typeRef.IsConst, typeRef.IsVolatile);
@@ -1022,6 +1168,9 @@ internal sealed class SemanticAnalyzer
                 return true;
             case IdentifierExpr id when id.ResolvedSymbol is VariableSymbol { CompileTimeValue: not null } vs:
                 value = vs.CompileTimeValue.Value;
+                return true;
+            case MemberExpr { ResolvedConstValue: not null } mc:
+                value = mc.ResolvedConstValue.Value;
                 return true;
             case SizeOfExpr sz:
                 value = ResolveType(sz.TargetType).SizeBytes;
@@ -1059,6 +1208,7 @@ internal sealed class SemanticAnalyzer
                     case BinaryOp.BitXor: value = lv ^ rv; return true;
                     case BinaryOp.Shl: value = lv << (int)rv; return true;
                     case BinaryOp.Shr: value = lv >> (int)rv; return true;
+                    case BinaryOp.UShr: value = (long)((ulong)(lv & 0xFFFF) >> (int)rv); return true;
                     case BinaryOp.Eq: value = lv == rv ? 1 : 0; return true;
                     case BinaryOp.Ne: value = lv != rv ? 1 : 0; return true;
                     case BinaryOp.Lt: value = lv < rv ? 1 : 0; return true;

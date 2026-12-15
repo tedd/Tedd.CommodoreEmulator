@@ -48,14 +48,29 @@ internal sealed class Parser
     private static string FormatToken(Token t) =>
         t.Kind == TokenKind.EndOfFile ? "end of file" : t.Text;
 
+    private readonly HashSet<string> _knownUserTypes = new(StringComparer.Ordinal);
+    private string? _enclosingClassName;
+
     public CompilationUnit ParseCompilationUnit()
     {
         var unit = new CompilationUnit();
-        while (!IsAtEnd)
+        ParseDeclarationsInto(unit, stopAtRBrace: false);
+        return unit;
+    }
+
+    private void ParseDeclarationsInto(CompilationUnit unit, bool stopAtRBrace)
+    {
+        while (!IsAtEnd && !(stopAtRBrace && Current.Kind == TokenKind.RBrace))
         {
             if (Current.Kind == TokenKind.Semicolon)
             {
                 Advance();
+                continue;
+            }
+
+            if (Current.Kind == TokenKind.KwNamespace)
+            {
+                ParseNamespace(unit);
                 continue;
             }
 
@@ -71,35 +86,114 @@ internal sealed class Parser
                 continue;
             }
 
-            if (Current.Kind == TokenKind.KwStruct && Peek(1).Kind == TokenKind.Identifier && Peek(2).Kind == TokenKind.LBrace)
+            // Skip optional C#/Java visibility & static modifiers (public, private, internal, protected, static)
+            int modLook = 0;
+            while (IsAccessOrStaticModifier(Peek(modLook).Kind)) modLook++;
+
+            if (Peek(modLook).Kind == TokenKind.KwEnum)
             {
+                ConsumeAccessAndStaticModifiers();
+                unit.Enums.Add(ParseEnumDecl());
+                continue;
+            }
+
+            if (Peek(modLook).Kind == TokenKind.KwClass)
+            {
+                ConsumeAccessAndStaticModifiers();
+                ParseClassDecl(unit);
+                continue;
+            }
+
+            if (Peek(modLook).Kind == TokenKind.KwStruct && Peek(modLook + 1).Kind == TokenKind.Identifier && Peek(modLook + 2).Kind == TokenKind.LBrace)
+            {
+                ConsumeAccessAndStaticModifiers();
                 unit.Structs.Add(ParseStructDecl());
                 continue;
             }
 
-            if (Current.Kind is TokenKind.KwInline or TokenKind.KwNoInline || LooksLikeTypeStart())
+            if (Peek(modLook).Kind is TokenKind.KwInline or TokenKind.KwNoInline || LooksLikeTypeStart(modLook))
             {
+                ConsumeAccessAndStaticModifiers();
                 ParseTopLevelDecl(unit);
             }
             else
             {
                 _diagnostics.Error("C128E101",
-                    $"Unexpected top-level token '{FormatToken(Current)}'. Expected a function, global variable, or struct declaration.",
-                    Current.Span, "Top-level declarations must start with a type (e.g., 'void', 'byte', 'word', 'int', 'const', 'struct').");
+                    $"Unexpected top-level token '{FormatToken(Current)}'. Expected a class, struct, enum, function, or variable declaration.",
+                    Current.Span, "Top-level declarations must start with a type, class, struct, enum, or modifier (e.g., 'public static void Main()', 'const int', 'struct').");
                 SynchronizeTopLevel();
             }
         }
-        return unit;
+    }
+
+    private static bool IsAccessOrStaticModifier(TokenKind k) =>
+        k is TokenKind.KwPublic or TokenKind.KwPrivate or TokenKind.KwInternal or TokenKind.KwProtected or TokenKind.KwStatic;
+
+    private void ConsumeAccessAndStaticModifiers()
+    {
+        while (IsAccessOrStaticModifier(Current.Kind)) Advance();
+    }
+
+    private void ParseNamespace(CompilationUnit unit)
+    {
+        Advance(); // namespace
+        Expect(TokenKind.Identifier, "namespace name");
+        while (Match(TokenKind.Dot))
+            Expect(TokenKind.Identifier, "namespace segment");
+
+        // File-scoped C# namespace: `namespace MyGame;`
+        if (Match(TokenKind.Semicolon))
+            return;
+
+        Expect(TokenKind.LBrace, "'{' or ';' after namespace name");
+        ParseDeclarationsInto(unit, stopAtRBrace: true);
+        Expect(TokenKind.RBrace, "'}' to close namespace");
+    }
+
+    private void ParseClassDecl(CompilationUnit unit)
+    {
+        Advance(); // class
+        var nameTok = Expect(TokenKind.Identifier, "class name");
+        Expect(TokenKind.LBrace, "'{' to start class body");
+        string? prevClass = _enclosingClassName;
+        _enclosingClassName = nameTok.Text;
+        ParseDeclarationsInto(unit, stopAtRBrace: true);
+        _enclosingClassName = prevClass;
+        Expect(TokenKind.RBrace, "'}' to close class body");
+        Match(TokenKind.Semicolon);
+    }
+
+    private EnumDecl ParseEnumDecl()
+    {
+        var start = Advance(); // enum
+        var nameTok = Expect(TokenKind.Identifier, "enum name");
+        _knownUserTypes.Add(nameTok.Text);
+        Expect(TokenKind.LBrace, "'{' to start enum body");
+        var members = new List<EnumMemberDecl>();
+        while (!IsAtEnd && Current.Kind != TokenKind.RBrace)
+        {
+            var mName = Expect(TokenKind.Identifier, "enum member name");
+            Expr? mVal = null;
+            if (Match(TokenKind.Assign))
+                mVal = ParseExpression();
+            members.Add(new EnumMemberDecl(mName.Text, mVal, mName.Span));
+            if (!Match(TokenKind.Comma)) break;
+        }
+        var close = Expect(TokenKind.RBrace, "'}' to close enum");
+        Match(TokenKind.Semicolon);
+        return new EnumDecl(nameTok.Text, members, SourceSpan.Combine(start.Span, close.Span));
     }
 
     private StructDecl ParseStructDecl()
     {
         var start = Advance(); // struct
         var name = Expect(TokenKind.Identifier, "struct name");
+        _knownUserTypes.Add(name.Text);
         Expect(TokenKind.LBrace, "'{' to start struct body");
         var fields = new List<StructFieldDecl>();
         while (!IsAtEnd && Current.Kind != TokenKind.RBrace)
         {
+            ConsumeAccessAndStaticModifiers();
             var fieldStart = Current.Span;
             var fType = ParseType();
             var fName = Expect(TokenKind.Identifier, "field name");
@@ -189,14 +283,19 @@ internal sealed class Parser
             }
             Expect(TokenKind.RParen, "')' after parameter list");
             var body = ParseBlock();
-            unit.Functions.Add(new FunctionDecl(type, nameTok.Text, parameters, body,
+            string fnName = _enclosingClassName is not null
+                ? $"{_enclosingClassName}.{nameTok.Text}"
+                : nameTok.Text;
+            unit.Functions.Add(new FunctionDecl(type, fnName, parameters, body,
                 SourceSpan.Combine(startSpan, body.Span), isInlineHint, isNoInline));
         }
         else
         {
             if (isInlineHint || isNoInline)
                 _diagnostics.Error("C128E108", "'inline'/'noinline' can only be applied to functions.", startSpan);
-            var globalVar = FinishVarDecl(type, nameTok, isZp, startSpan);
+            string varName = _enclosingClassName is not null ? $"{_enclosingClassName}.{nameTok.Text}" : nameTok.Text;
+            var renamedTok = nameTok with { Text = varName };
+            var globalVar = FinishVarDecl(type, renamedTok, isZp, startSpan);
             unit.Globals.Add(globalVar);
         }
     }
@@ -228,6 +327,13 @@ internal sealed class Parser
         if (Match(TokenKind.Assign))
         {
             init = Current.Kind == TokenKind.LBrace ? ParseArrayInitializer() : ParseExpression();
+            // Handle C#/Java `byte[] arr = new byte[8];` or `byte[] arr = new byte[] { 1, 2, 3 };`
+            if (init is NewArrayExpr nae && type.IsArray)
+            {
+                if (nae.SizeExpr is IntLiteralExpr il && (type.ArrayLength ?? -1) < 0)
+                    type = TypeRef.MakeArray(type.ElementType!, (int)il.Value, type.Span, type.IsConst, type.IsVolatile);
+                init = nae.Initializer;
+            }
         }
 
         var semi = Expect(TokenKind.Semicolon, "';' after variable declaration",
@@ -253,11 +359,21 @@ internal sealed class Parser
 
     private bool LooksLikeTypeStart(int offset = 0)
     {
-        var k = Peek(offset).Kind;
-        return k is TokenKind.KwVoid or TokenKind.KwBool or TokenKind.KwByte or TokenKind.KwSByte
+        var tok = Peek(offset);
+        var k = tok.Kind;
+        if (k is TokenKind.KwVoid or TokenKind.KwBool or TokenKind.KwByte or TokenKind.KwSByte
             or TokenKind.KwWord or TokenKind.KwInt or TokenKind.KwChar or TokenKind.KwUnsigned
-            or TokenKind.KwSigned or TokenKind.KwConst or TokenKind.KwVolatile or TokenKind.KwZeroPage
-            or TokenKind.KwStruct;
+            or TokenKind.KwSigned or TokenKind.KwConst or TokenKind.KwFinal or TokenKind.KwReadonly
+            or TokenKind.KwVolatile or TokenKind.KwZeroPage or TokenKind.KwStruct or TokenKind.KwVar)
+            return true;
+
+        // C#/Java-style struct/enum type name without `struct` keyword (e.g. `Point p;` or `Direction d = Direction.Up;`)
+        if (k == TokenKind.Identifier && _knownUserTypes.Contains(tok.Text))
+        {
+            var next = Peek(offset + 1).Kind;
+            return next is TokenKind.Identifier or TokenKind.Star or TokenKind.LBracket;
+        }
+        return false;
     }
 
     private TypeRef ParseType() => ParseType(out _);
@@ -270,10 +386,15 @@ internal sealed class Parser
 
         while (true)
         {
-            if (Match(TokenKind.KwConst)) { isConst = true; continue; }
+            if (Match(TokenKind.KwConst) || Match(TokenKind.KwFinal) || Match(TokenKind.KwReadonly)) { isConst = true; continue; }
             if (Match(TokenKind.KwVolatile)) { isVolatile = true; continue; }
             if (Match(TokenKind.KwZeroPage)) { isZeroPage = true; continue; }
             break;
+        }
+
+        if (Match(TokenKind.KwVar))
+        {
+            return TypeRef.MakeVar(SourceSpan.Combine(startSpan, Current.Span));
         }
 
         TypeRef baseType;
@@ -281,6 +402,11 @@ internal sealed class Parser
         {
             var sName = Expect(TokenKind.Identifier, "struct type name");
             baseType = TypeRef.MakeStruct(sName.Text, SourceSpan.Combine(startSpan, sName.Span), isConst, isVolatile);
+        }
+        else if (Current.Kind == TokenKind.Identifier && _knownUserTypes.Contains(Current.Text))
+        {
+            var uName = Advance();
+            baseType = TypeRef.MakeStruct(uName.Text, SourceSpan.Combine(startSpan, uName.Span), isConst, isVolatile);
         }
         else if (Match(TokenKind.KwUnsigned))
         {
@@ -324,6 +450,14 @@ internal sealed class Parser
             baseType = TypeRef.MakePointer(baseType, SourceSpan.Combine(startSpan, Current.Span), ptrConst, ptrVol);
         }
 
+        // C#/Java-style array type syntax: `byte[] arr = { ... };`
+        if (Current.Kind == TokenKind.LBracket && Peek(1).Kind == TokenKind.RBracket)
+        {
+            Advance();
+            var rb = Advance();
+            baseType = TypeRef.MakeArray(baseType, -1, SourceSpan.Combine(startSpan, rb.Span), isConst, isVolatile);
+        }
+
         return baseType;
     }
 
@@ -359,6 +493,7 @@ internal sealed class Parser
         if (Current.Kind == TokenKind.KwWhile) return ParseWhile();
         if (Current.Kind == TokenKind.KwDo) return ParseDoWhile();
         if (Current.Kind == TokenKind.KwFor) return ParseFor();
+        if (Current.Kind == TokenKind.KwForEach) return ParseForEach();
         if (Current.Kind == TokenKind.KwSwitch) return ParseSwitch();
         if (Current.Kind == TokenKind.KwReturn) return ParseReturn();
         if (Current.Kind == TokenKind.KwBreak)
@@ -463,6 +598,19 @@ internal sealed class Parser
 
         var body = ParseStatement();
         return new ForStmt(init, cond, inc, body, SourceSpan.Combine(kw.Span, body.Span));
+    }
+
+    private ForEachStmt ParseForEach()
+    {
+        var kw = Advance(); // foreach
+        Expect(TokenKind.LParen, "'(' after 'foreach'");
+        var itemType = ParseType();
+        var itemName = Expect(TokenKind.Identifier, "loop element variable name");
+        Expect(TokenKind.KwIn, "'in' in foreach statement");
+        var collection = ParseExpression();
+        Expect(TokenKind.RParen, "')' after foreach collection");
+        var body = ParseStatement();
+        return new ForEachStmt(itemType, itemName.Text, collection, body, SourceSpan.Combine(kw.Span, body.Span));
     }
 
     private SwitchStmt ParseSwitch()
@@ -673,9 +821,10 @@ internal sealed class Parser
     private Expr ParseShift()
     {
         var left = ParseAdditive();
-        while (Current.Kind is TokenKind.LShift or TokenKind.RShift)
+        while (Current.Kind is TokenKind.LShift or TokenKind.RShift or TokenKind.URShift)
         {
-            var op = Advance().Kind == TokenKind.LShift ? BinaryOp.Shl : BinaryOp.Shr;
+            var tok = Advance();
+            var op = tok.Kind == TokenKind.LShift ? BinaryOp.Shl : (tok.Kind == TokenKind.URShift ? BinaryOp.UShr : BinaryOp.Shr);
             var right = ParseAdditive();
             left = new BinaryExpr(op, left, right, SourceSpan.Combine(left.Span, right.Span));
         }
@@ -768,7 +917,21 @@ internal sealed class Parser
             else if (Match(TokenKind.Dot))
             {
                 var member = Expect(TokenKind.Identifier, "member name");
-                expr = new MemberExpr(expr, member.Text, isPointerArrow: false, SourceSpan.Combine(expr.Span, member.Span));
+                // C#/Java static class method call: `Math.Square(5)`
+                if (expr is IdentifierExpr clsId && Match(TokenKind.LParen))
+                {
+                    var args = new List<Expr>();
+                    if (Current.Kind != TokenKind.RParen)
+                    {
+                        do { args.Add(ParseExpression()); } while (Match(TokenKind.Comma));
+                    }
+                    var close = Expect(TokenKind.RParen, "')' after argument list");
+                    expr = new CallExpr($"{clsId.Name}.{member.Text}", args, SourceSpan.Combine(expr.Span, close.Span));
+                }
+                else
+                {
+                    expr = new MemberExpr(expr, member.Text, isPointerArrow: false, SourceSpan.Combine(expr.Span, member.Span));
+                }
             }
             else if (Match(TokenKind.Arrow))
             {
@@ -806,6 +969,34 @@ internal sealed class Parser
             case TokenKind.KwFalse:
                 Advance();
                 return new BoolLiteralExpr(false, tok.Span);
+
+            case TokenKind.KwNull:
+                Advance();
+                return new IntLiteralExpr(0, tok.Span);
+
+            case TokenKind.KwNew:
+            {
+                Advance();
+                var elemType = ParseType();
+                Expr? sizeExpr = null;
+                ArrayInitExpr? initExpr = null;
+                if (elemType.IsArray)
+                {
+                    // `new byte[] { 1, 2, 3 }`
+                    elemType = elemType.ElementType!;
+                    initExpr = ParseArrayInitializer();
+                }
+                else
+                {
+                    Expect(TokenKind.LBracket, "'[' after 'new <type>'");
+                    if (Current.Kind != TokenKind.RBracket)
+                        sizeExpr = ParseExpression();
+                    Expect(TokenKind.RBracket, "']'");
+                    if (Current.Kind == TokenKind.LBrace)
+                        initExpr = ParseArrayInitializer();
+                }
+                return new NewArrayExpr(elemType, sizeExpr, initExpr, SourceSpan.Combine(tok.Span, Current.Span));
+            }
 
             case TokenKind.StringLiteral:
                 Advance();

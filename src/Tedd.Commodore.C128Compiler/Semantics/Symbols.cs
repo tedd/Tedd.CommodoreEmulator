@@ -110,8 +110,22 @@ internal sealed class StructSymbol
     }
 }
 
+internal sealed class EnumSymbol
+{
+    public string Name { get; }
+    public Dictionary<string, long> Members { get; } = new();
+    public SourceSpan Span { get; }
+
+    public EnumSymbol(string name, SourceSpan span)
+    {
+        Name = name;
+        Span = span;
+    }
+}
+
 internal sealed class SemanticModel
 {
+    public Dictionary<string, EnumSymbol> Enums { get; } = new();
     public Dictionary<string, StructSymbol> Structs { get; } = new();
     public Dictionary<string, VariableSymbol> Globals { get; } = new();
     public List<VariableSymbol> GlobalList { get; } = new();

@@ -424,8 +424,8 @@ internal sealed class MachineCodeEmitter
         foreach (var fn in _model.UserFunctions)
         {
             if (ownSymbols is not null && ownSymbols.Contains(fn.Name)) continue;
-            string fnLbl = $"fn_{fn.Name}";
-            asmOpts.Defines[fn.Name] = knownLabels.TryGetValue(fnLbl, out ushort fnAddr) ? fnAddr : 0x1000;
+            string fnLbl = $"fn_{SemanticAnalyzer.SanitizeLabel(fn.Name)}";
+            asmOpts.Defines[SemanticAnalyzer.SanitizeLabel(fn.Name)] = knownLabels.TryGetValue(fnLbl, out ushort fnAddr) ? fnAddr : 0x1000;
         }
 
         // Export all visible C variables, constants, hardware-mapped regs, ZP locals & RAM locals
