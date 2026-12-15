@@ -16,6 +16,7 @@ using Tedd.Commodore.Hosting;
 using Tedd.Commodore.Tests.Support;
 
 namespace Tedd.Commodore.Tests.Embedding;
+using Assembler = Tedd.Commodore.Emulator.Tools.Assembler;
 
 /// <summary>
 /// The embedding facade on a C64 whose KERNAL is a few lines of assembly (so these run without the Commodore ROMs,

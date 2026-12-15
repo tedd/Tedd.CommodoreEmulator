@@ -1,8 +1,10 @@
 # Publishes the libraries to nuget.org when the "deploy" branch is pushed (pushes to master only build, test and
 # pack them, see library.yml):
-#   Tedd.Commodore.Emulator    the emulator core
-#   Tedd.Commodore.Hosting     session, key bindings, video/audio sink contracts
-#   Tedd.Commodore.Embedding   raw frames and PCM for Vulkan, Avalonia and other hosts that draw the picture themselves
+#   Tedd.Commodore.Emulator       the emulator core
+#   Tedd.Commodore.Hosting        session, key bindings, video/audio sink contracts
+#   Tedd.Commodore.Embedding      raw frames and PCM for Vulkan, Avalonia and other hosts that draw the picture themselves
+#   Tedd.Commodore.Assembler      modern multi-pass C64 & C128 assembler compiler library
+#   Tedd.Commodore.Assembler.Cli  command-line C64 & C128 assembler compiler (c64asm .NET tool)
 #
 # NuGet trusted publishing: NuGet/login trades the job's GitHub OIDC token for a short-lived API key, so no key is
 # stored in the repository. The policy on nuget.org (user tedd) names this repository and this file, nuget.yml;

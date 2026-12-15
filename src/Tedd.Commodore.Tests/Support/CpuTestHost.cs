@@ -5,6 +5,7 @@ using Tedd.Commodore.Emulator.Cpu;
 using Tedd.Commodore.Emulator.Tools;
 
 namespace Tedd.Commodore.Tests.Support;
+using Assembler = Tedd.Commodore.Emulator.Tools.Assembler;
 
 /// <summary>
 /// A <see cref="Cpu6502"/> wired to a <see cref="RecordingBus"/> with helpers to load assembled programs and run

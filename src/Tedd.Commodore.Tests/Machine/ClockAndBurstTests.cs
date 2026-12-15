@@ -13,6 +13,7 @@ using Tedd.Commodore.Hosting;
 using Tedd.Commodore.Unity;
 
 namespace Tedd.Commodore.Tests.Machine;
+using Assembler = Tedd.Commodore.Emulator.Tools.Assembler;
 
 [TestFixture]
 public class ClockAndBurstTests

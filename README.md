@@ -36,9 +36,11 @@ Commodore 128 (`src/Tedd.Commodore.Emulator/C128`):
 ## Repository layout
 
 ```
-src/Tedd.Commodore.Emulator   the emulator core (no UI, no dependencies)
-src/Tedd.Commodore.Hosting    host-agnostic session, key bindings, video/audio sink contracts
-src/Tedd.Commodore.Embedding  the emulator for programs that draw and play it themselves (Vulkan, Avalonia...): raw frames, PCM, .NET expansion port devices
+src/Tedd.Commodore.Emulator       the emulator core (no UI, no dependencies)
+src/Tedd.Commodore.Hosting        host-agnostic session, key bindings, video/audio sink contracts
+src/Tedd.Commodore.Embedding      the emulator for programs that draw and play it themselves (Vulkan, Avalonia...): raw frames, PCM, .NET expansion port devices
+src/Tedd.Commodore.Assembler      modern multi-pass Commodore 64 and Commodore 128 assembler compiler library (NuGet)
+src/Tedd.Commodore.Assembler.Cli  command-line C64/C128 assembler compiler (`c64asm`, .NET global tool NuGet)
 src/Tedd.Commodore.GUI        Windows desktop front-end (WPF): memory viewer/editor, sprite viewer, character set viewer, key binding editor, audio visualizer
 src/Tedd.Commodore.Maui       the same desktop front-end ported to .NET MAUI (Windows head)
 src/Tedd.Commodore.Web        Blazor WebAssembly front-end and the project web site
@@ -150,10 +152,10 @@ builds (WPF and MAUI), the SDL2 builds and the NuGet packages as a GitHub Releas
 publishes the library packages to nuget.org with NuGet trusted publishing (no API key in the repository; the policy
 on nuget.org names this repository and `nuget.yml`) and tags each new version `v<version>`.
 
-The libraries (`Tedd.Commodore.Emulator`, `Tedd.Commodore.Hosting`, `Tedd.Commodore.Embedding`) are built, tested and packed by
+The libraries (`Tedd.Commodore.Emulator`, `Tedd.Commodore.Hosting`, `Tedd.Commodore.Embedding`, `Tedd.Commodore.Assembler`) and CLI tool (`Tedd.Commodore.Assembler.Cli` / `c64asm`) are built, tested and packed by
 `.github/workflows/library.yml` on every push to `master` and every pull request; the packages are the run's
 `nuget-packages` artifact. Their version is `0.1.<number of commits>` (major.minor in `src/Package.props`). Locally:
-`dotnet pack src/Tedd.Commodore.Embedding -c Release -o artifacts/packages` (and the same for Emulator and Hosting).
+`dotnet pack src/Tedd.Commodore.Assembler -c Release -o artifacts/packages` (and the same for Emulator, Hosting, Embedding, and Assembler.Cli).
 
 ## License
 

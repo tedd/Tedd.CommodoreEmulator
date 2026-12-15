@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="..\Package.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Tedd.Commodore.Assembler.Cli</RootNamespace>
+    <AssemblyName>c64asm</AssemblyName>
+
+    <!-- Package as a .NET global/local CLI tool on NuGet -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>c64asm</ToolCommandName>
+    <PackageId>Tedd.Commodore.Assembler.Cli</PackageId>
+    <Description>Command-line Commodore 64 and Commodore 128 (MOS 6502/6510/8502) assembler compiler (c64asm). Compiles modern 6502/C64/C128 assembly with payloads, variables, macros, functions, loops, scopes, and hardware includes into PRG, BIN, CRT, Intel HEX, VICE labels, symbol tables, and listings.</Description>
+    <PackageTags>$(PackageTags);assembler;compiler;cli;dotnet-tool;c64asm;6502;prg;crt</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- Tool packages do not need XML docs or snupkg symbols -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IncludeSymbols>false</IncludeSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Tedd.Commodore.Assembler\Tedd.Commodore.Assembler.csproj" />
+  </ItemGroup>
+
+</Project>

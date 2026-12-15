@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Modern multi-pass Commodore 64 and Commodore 128 assembler compiler library.
+    Zero external dependencies; supports both net11.0 and netstandard2.1.
+  -->
+  <Import Project="..\Package.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net11.0;netstandard2.1</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Tedd.Commodore.Assembler</RootNamespace>
+    <Description>Modern multi-pass Commodore 64 and Commodore 128 (MOS 6502/6510/8502) assembler compiler library. Supports named payloads, mutable variables, constants, macros, functions, loops, conditionals, scopes, structs, enums, PETSCII/screencode encoding, BASIC upstart stubs, C128 banking, relocation (.pseudopc), built-in hardware includes, and PRG/BIN/CRT/HEX/VICE/listing outputs.</Description>
+    <PackageTags>$(PackageTags);assembler;compiler;6502-assembler;c64-assembler;c128-assembler;kickassembler;prg;crt</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

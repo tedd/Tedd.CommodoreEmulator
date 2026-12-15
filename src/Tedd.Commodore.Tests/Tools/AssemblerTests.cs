@@ -5,6 +5,7 @@ using Tedd.Commodore.Emulator.Cpu;
 using Tedd.Commodore.Emulator.Tools;
 
 namespace Tedd.Commodore.Tests.Tools;
+using Assembler = Tedd.Commodore.Emulator.Tools.Assembler;
 
 [TestFixture]
 public class AssemblerTests

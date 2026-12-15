@@ -7,6 +7,7 @@ using Tedd.Commodore.Hosting;
 using Tedd.Commodore.Tests.Support;
 
 namespace Tedd.Commodore.Tests.Machine;
+using Assembler = Tedd.Commodore.Emulator.Tools.Assembler;
 
 /// <summary>
 /// Devices in the expansion port (<see cref="ExpansionDevice"/>): I/O 1 / I/O 2 reads and writes, lines and ROM

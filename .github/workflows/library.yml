@@ -1,7 +1,9 @@
-# Builds, tests and packs the libraries that are published as NuGet packages:
-#   Tedd.Commodore.Emulator    the emulator core
-#   Tedd.Commodore.Hosting     session, key bindings, video/audio sink contracts
-#   Tedd.Commodore.Embedding   raw frames and PCM for Vulkan, Avalonia and other hosts that draw the picture themselves
+# Builds, tests and packs the libraries and CLI tool that are published as NuGet packages:
+#   Tedd.Commodore.Emulator       the emulator core
+#   Tedd.Commodore.Hosting        session, key bindings, video/audio sink contracts
+#   Tedd.Commodore.Embedding      raw frames and PCM for Vulkan, Avalonia and other hosts that draw the picture themselves
+#   Tedd.Commodore.Assembler      modern multi-pass C64 & C128 assembler compiler library
+#   Tedd.Commodore.Assembler.Cli  command-line C64 & C128 assembler compiler (c64asm .NET tool)
 #
 # Runs on pushes to master, on pull requests, by hand, and from the Deploy workflow (which then attaches the packages
 # to its release) and the NuGet workflow (which publishes them to nuget.org); both run on pushes to the deploy branch
@@ -59,9 +61,12 @@ jobs:
           $version = "$($parts[0]).$($parts[1]).$(git rev-list --count HEAD)"
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Package version $version"
-      # Builds both target frameworks (net11.0, netstandard2.1) of the three libraries.
+      # Builds both target frameworks (net11.0, netstandard2.1) of the libraries and the CLI tool.
       - name: Build
-        run: dotnet build src/Tedd.Commodore.Embedding/Tedd.Commodore.Embedding.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+        run: |
+          dotnet build src/Tedd.Commodore.Embedding/Tedd.Commodore.Embedding.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Assembler/Tedd.Commodore.Assembler.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Assembler.Cli/Tedd.Commodore.Assembler.Cli.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
       - name: Test (fast suite; ROM-dependent tests skip themselves)
         if: ${{ !inputs.skip-tests }}
         run: dotnet test src/Tedd.Commodore.Tests/Tedd.Commodore.Tests.csproj -c Release -p:Version=${{ steps.version.outputs.version }} --filter "Category!=Slow&Category!=Harte&Category!=Lorenz" --logger "trx;LogFileName=library-tests.trx"
@@ -74,7 +79,7 @@ jobs:
       - name: Pack
         shell: pwsh
         run: |
-          foreach ($project in 'Emulator', 'Hosting', 'Embedding') {
+          foreach ($project in 'Emulator', 'Hosting', 'Embedding', 'Assembler', 'Assembler.Cli') {
             dotnet pack "src/Tedd.Commodore.$project/Tedd.Commodore.$project.csproj" -c Release --no-build -p:Version=${{ steps.version.outputs.version }} -o artifacts/packages
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
