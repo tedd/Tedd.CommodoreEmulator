@@ -82,14 +82,33 @@ internal sealed class StaticAnalyzer
                 }
             }
         }
+        // Check event handlers too
+        foreach (var ev in _model.Events)
+        {
+            var evInit = new HashSet<VariableSymbol>();
+            AnalyzeBlockFlow(ev.Body, evInit);
+        }
     }
 
     private void ComputeCallGraphReachability()
     {
-        if (_model.MainFunction is null) return;
         var queue = new Queue<FunctionSymbol>();
-        _model.MainFunction.IsReachableFromMain = true;
-        queue.Enqueue(_model.MainFunction);
+        if (_model.MainFunction is not null)
+        {
+            _model.MainFunction.IsReachableFromMain = true;
+            queue.Enqueue(_model.MainFunction);
+        }
+        foreach (var ev in _model.Events)
+        {
+            foreach (var callee in CollectCalls(ev.Body))
+            {
+                if (!callee.IsReachableFromMain)
+                {
+                    callee.IsReachableFromMain = true;
+                    queue.Enqueue(callee);
+                }
+            }
+        }
 
         while (queue.Count > 0)
         {
@@ -512,21 +531,28 @@ internal sealed class StaticAnalyzer
     {
         if (!_options.EnableStaticAnalysis) return;
 
-        // C128 I/O area: $D000-$DFFF (VIC-IIe, SID, MMU, VDC, CIA1, CIA2, Color RAM) and $FF00-$FF04 MMU window
-        bool isIo = (addr >= 0xD000 && addr <= 0xDFFF) || (addr >= 0xFF00 && addr <= 0xFF04);
+        // C64/C128 I/O area: $D000-$DFFF (VIC-II/VIC-IIe, SID, CIA1/2, Color RAM, plus C128 MMU/VDC) and C128 $FF00-$FF04 MMU window
+        bool isIo = (addr >= 0xD000 && addr <= 0xDFFF) ||
+                    (_options.Target == TargetPlatform.C128 && addr >= 0xFF00 && addr <= 0xFF04);
         if (isIo && valueType is not null && !valueType.IsVolatile)
         {
             _diagnostics.Warning("C128W316",
-                $"C128 hardware/I/O address $D000-$DFFF / $FF00-$FF04 (${addr:X4}) accessed without 'volatile'.",
+                $"{_options.Target} hardware/I/O address ${addr:X4} accessed without 'volatile'.",
                 span, "Mark hardware registers as 'volatile' so the optimizer does not eliminate or cache reads/writes.");
         }
 
-        // Writing to KERNAL ROM ($E000-$FEFF) or $FF05-$FFFF vectors in default Bank 15
-        if (isWrite && ((addr >= 0xE000 && addr <= 0xFEFF) || addr >= 0xFF05))
+        // Writing to KERNAL ROM ($E000-$FFFF) in default bank configuration
+        bool isKernalRom = _options.Target == TargetPlatform.C128
+            ? ((addr >= 0xE000 && addr <= 0xFEFF) || addr >= 0xFF05)
+            : (addr >= 0xE000 && addr <= 0xFFFF);
+        if (isWrite && isKernalRom)
         {
+            string bankHint = _options.Target == TargetPlatform.C128
+                ? "Switch MMU configuration via set_bank() if you intend to read back RAM at this address."
+                : "Switch 6510 PLA configuration via set_bank(C64_BANK_RAM_IO) / c64_set_pla() if you intend to read back RAM.";
             _diagnostics.Warning("C128W317",
-                $"Write to address ${addr:X4} targets C128 KERNAL ROM space under default Bank 15 (writes pass through to underlying RAM).",
-                span, "Switch MMU configuration via set_bank() if you intend to read back RAM at this address.");
+                $"Write to address ${addr:X4} targets {_options.Target} KERNAL ROM space under default banking (writes pass through to underlying RAM).",
+                span, bankHint);
         }
     }
 

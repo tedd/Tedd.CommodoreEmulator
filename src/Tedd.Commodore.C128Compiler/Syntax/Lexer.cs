@@ -51,6 +51,9 @@ internal sealed class Lexer
         ["false"] = TokenKind.KwFalse,
         ["sizeof"] = TokenKind.KwSizeOf,
         ["asm"] = TokenKind.KwAsm,
+        ["inline"] = TokenKind.KwInline,
+        ["noinline"] = TokenKind.KwNoInline,
+        ["on"] = TokenKind.KwOn,
     };
 
     private readonly string _source;

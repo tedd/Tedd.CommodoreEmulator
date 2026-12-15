@@ -64,14 +64,18 @@ internal sealed class FunctionSymbol : Symbol
     public List<VariableSymbol> Locals { get; } = new();
     public FunctionDecl? Declaration { get; }
     public bool IsIntrinsic { get; }
+    public TargetPlatform? RequiredTarget { get; }
     public int CallCount { get; set; }
     public bool IsReachableFromMain { get; set; }
+    public bool IsInlinedEverywhere { get; set; }
 
-    public FunctionSymbol(string name, C128Type returnType, FunctionDecl? decl, bool isIntrinsic, SourceSpan span)
+    public FunctionSymbol(string name, C128Type returnType, FunctionDecl? decl, bool isIntrinsic, SourceSpan span,
+        TargetPlatform? requiredTarget = null)
         : base(name, returnType, span)
     {
         Declaration = decl;
         IsIntrinsic = isIntrinsic;
+        RequiredTarget = requiredTarget;
     }
 }
 
@@ -113,6 +117,8 @@ internal sealed class SemanticModel
     public List<VariableSymbol> GlobalList { get; } = new();
     public Dictionary<string, FunctionSymbol> Functions { get; } = new();
     public List<FunctionSymbol> UserFunctions { get; } = new();
+    public List<EventHandlerDecl> Events { get; } = new();
+    public Dictionary<EventHandlerDecl, List<VariableSymbol>> EventLocals { get; } = new();
     public Dictionary<VarDeclStmt, VariableSymbol> VarDeclSymbols { get; } = new();
     public FunctionSymbol? MainFunction { get; set; }
 }

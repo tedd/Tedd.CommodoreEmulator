@@ -60,11 +60,41 @@ internal sealed class TypeRef
     }
 }
 
+internal enum HardwareEventKind
+{
+    Raster,
+    SpriteCollision,
+    SpriteBgCollision,
+    Cia1Timer,
+    Irq,
+    Nmi
+}
+
+internal sealed class EventHandlerDecl
+{
+    public HardwareEventKind Kind { get; }
+    public string EventName { get; }
+    public Expr? Argument { get; set; } // e.g. raster line for `on raster(100)`
+    public int ResolvedParameter { get; set; }
+    public BlockStmt Body { get; }
+    public SourceSpan Span { get; }
+
+    public EventHandlerDecl(HardwareEventKind kind, string eventName, Expr? argument, BlockStmt body, SourceSpan span)
+    {
+        Kind = kind;
+        EventName = eventName;
+        Argument = argument;
+        Body = body;
+        Span = span;
+    }
+}
+
 internal sealed class CompilationUnit
 {
     public List<StructDecl> Structs { get; } = new();
     public List<VarDeclStmt> Globals { get; } = new();
     public List<FunctionDecl> Functions { get; } = new();
+    public List<EventHandlerDecl> Events { get; } = new();
 }
 
 internal sealed class StructDecl
@@ -115,14 +145,19 @@ internal sealed class FunctionDecl
     public string Name { get; }
     public List<ParamDecl> Parameters { get; }
     public BlockStmt Body { get; }
+    public bool IsInlineHint { get; }
+    public bool IsNoInline { get; }
     public SourceSpan Span { get; }
 
-    public FunctionDecl(TypeRef returnType, string name, List<ParamDecl> parameters, BlockStmt body, SourceSpan span)
+    public FunctionDecl(TypeRef returnType, string name, List<ParamDecl> parameters, BlockStmt body, SourceSpan span,
+        bool isInlineHint = false, bool isNoInline = false)
     {
         ReturnType = returnType;
         Name = name;
         Parameters = parameters;
         Body = body;
+        IsInlineHint = isInlineHint;
+        IsNoInline = isNoInline;
         Span = span;
     }
 }

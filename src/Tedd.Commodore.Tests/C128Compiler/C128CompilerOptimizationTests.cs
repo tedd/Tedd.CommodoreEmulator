@@ -84,11 +84,11 @@ public sealed class C128CompilerOptimizationTests
         const string src = """
             volatile byte out_val @ 0x3000;
 
-            void leaf(byte v) {
+            noinline void leaf(byte v) {
                 out_val = v + 1;
             }
 
-            void wrapper(byte x) {
+            noinline void wrapper(byte x) {
                 leaf(x);
             }
 

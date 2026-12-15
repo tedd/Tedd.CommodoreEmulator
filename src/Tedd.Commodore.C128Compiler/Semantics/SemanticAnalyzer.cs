@@ -9,16 +9,19 @@ namespace Tedd.Commodore.C128Compiler.Semantics;
 internal sealed class SemanticAnalyzer
 {
     private readonly DiagnosticBag _diagnostics;
+    private readonly CompilerOptions _options;
     private readonly SemanticModel _model = new();
     private readonly Stack<Dictionary<string, VariableSymbol>> _scopes = new();
     private FunctionSymbol? _currentFunction;
+    private EventHandlerDecl? _currentEvent;
     private int _loopDepth;
     private int _switchDepth;
     private int _localCounter;
 
-    public SemanticAnalyzer(DiagnosticBag diagnostics)
+    public SemanticAnalyzer(DiagnosticBag diagnostics, CompilerOptions? options = null)
     {
         _diagnostics = diagnostics;
+        _options = options ?? new CompilerOptions();
     }
 
     public SemanticModel Analyze(CompilationUnit unit)
@@ -44,6 +47,9 @@ internal sealed class SemanticAnalyzer
                 AnalyzeFunctionBody(sym);
         }
 
+        // Pass 5: Hardware event handlers (virtual zero-overhead events)
+        AnalyzeEventHandlers(unit);
+
         if (_model.MainFunction is null)
         {
             _diagnostics.Error("C128E200", "Program does not define an entry point 'void main()'.",
@@ -55,22 +61,86 @@ internal sealed class SemanticAnalyzer
 
     private void RegisterBuiltInIntrinsics()
     {
-        AddIntrinsic("peek", C128Type.U8, ("addr", C128Type.U16));
-        AddIntrinsic("poke", C128Type.Void, ("addr", C128Type.U16), ("value", C128Type.U8));
-        AddIntrinsic("fast_mode", C128Type.Void);
-        AddIntrinsic("slow_mode", C128Type.Void);
-        AddIntrinsic("set_bank", C128Type.Void, ("config", C128Type.U8));
-        AddIntrinsic("sei", C128Type.Void);
-        AddIntrinsic("cli", C128Type.Void);
-        AddIntrinsic("nop", C128Type.Void);
-        AddIntrinsic("vdc_write", C128Type.Void, ("reg", C128Type.U8), ("value", C128Type.U8));
-        AddIntrinsic("vdc_read", C128Type.U8, ("reg", C128Type.U8));
-        AddIntrinsic("kernal_chrout", C128Type.Void, ("ch", C128Type.U8));
+        // Core CPU / memory / banking
+        AddIntrinsic("peek", C128Type.U8, null, ("addr", C128Type.U16));
+        AddIntrinsic("poke", C128Type.Void, null, ("addr", C128Type.U16), ("value", C128Type.U8));
+        AddIntrinsic("set_bank", C128Type.Void, null, ("config", C128Type.U8));
+        AddIntrinsic("sei", C128Type.Void, null);
+        AddIntrinsic("cli", C128Type.Void, null);
+        AddIntrinsic("nop", C128Type.Void, null);
+        AddIntrinsic("kernal_chrout", C128Type.Void, null, ("ch", C128Type.U8));
+
+        // C128-only hardware intrinsics
+        AddIntrinsic("fast_mode", C128Type.Void, TargetPlatform.C128);
+        AddIntrinsic("slow_mode", C128Type.Void, TargetPlatform.C128);
+        AddIntrinsic("vdc_write", C128Type.Void, TargetPlatform.C128, ("reg", C128Type.U8), ("value", C128Type.U8));
+        AddIntrinsic("vdc_read", C128Type.U8, TargetPlatform.C128, ("reg", C128Type.U8));
+        AddIntrinsic("c128_set_ram_bank", C128Type.Void, TargetPlatform.C128, ("bank", C128Type.U8));
+        AddIntrinsic("c128_set_common_ram", C128Type.Void, TargetPlatform.C128, ("rcr", C128Type.U8));
+
+        // C64-only hardware intrinsics
+        AddIntrinsic("c64_set_pla", C128Type.Void, TargetPlatform.C64, ("config", C128Type.U8));
+
+        // VIC-II / VIC-IIe complete API
+        AddIntrinsic("vic_set_bank", C128Type.Void, null, ("bank", C128Type.U8));
+        AddIntrinsic("vic_set_screen_char", C128Type.Void, null, ("screenSlot", C128Type.U8), ("charSlot", C128Type.U8));
+        AddIntrinsic("vic_set_border", C128Type.Void, null, ("color", C128Type.U8));
+        AddIntrinsic("vic_set_bg", C128Type.Void, null, ("color", C128Type.U8));
+        AddIntrinsic("vic_set_bg_color", C128Type.Void, null, ("index", C128Type.U8), ("color", C128Type.U8));
+        AddIntrinsic("vic_set_scroll_x", C128Type.Void, null, ("px", C128Type.U8));
+        AddIntrinsic("vic_set_scroll_y", C128Type.Void, null, ("py", C128Type.U8));
+        AddIntrinsic("vic_raster", C128Type.U8, null);
+        AddIntrinsic("vic_wait_raster", C128Type.Void, null, ("line", C128Type.U8));
+        AddIntrinsic("vic_set_bitmap_mode", C128Type.Void, null, ("enabled", C128Type.Bool));
+        AddIntrinsic("vic_set_multicolor", C128Type.Void, null, ("enabled", C128Type.Bool));
+
+        // Sprites, sprite banks, pointers & swapping
+        AddIntrinsic("sprite_enable", C128Type.Void, null, ("index", C128Type.U8), ("enabled", C128Type.Bool));
+        AddIntrinsic("sprite_enable_mask", C128Type.Void, null, ("mask", C128Type.U8));
+        AddIntrinsic("sprite_set_pos", C128Type.Void, null, ("index", C128Type.U8), ("x", C128Type.U16), ("y", C128Type.U8));
+        AddIntrinsic("sprite_set_color", C128Type.Void, null, ("index", C128Type.U8), ("color", C128Type.U8));
+        AddIntrinsic("sprite_set_multicolor", C128Type.Void, null, ("index", C128Type.U8), ("enabled", C128Type.Bool));
+        AddIntrinsic("sprite_set_mc_colors", C128Type.Void, null, ("c1", C128Type.U8), ("c2", C128Type.U8));
+        AddIntrinsic("sprite_set_expand", C128Type.Void, null, ("index", C128Type.U8), ("expandX", C128Type.Bool), ("expandY", C128Type.Bool));
+        AddIntrinsic("sprite_set_priority", C128Type.Void, null, ("index", C128Type.U8), ("behindBg", C128Type.Bool));
+        AddIntrinsic("sprite_set_pointer", C128Type.Void, null, ("screenBase", C128Type.U16), ("index", C128Type.U8), ("block", C128Type.U8));
+        AddIntrinsic("sprite_swap", C128Type.Void, null, ("screenBase", C128Type.U16), ("index", C128Type.U8), ("frameBlock", C128Type.U8));
+        AddIntrinsic("sprite_bank_ptr", C128Type.U8, null, ("vicBankBase", C128Type.U16), ("spriteAddr", C128Type.U16));
+        AddIntrinsic("sprite_collisions", C128Type.U8, null);
+        AddIntrinsic("sprite_bg_collisions", C128Type.U8, null);
+
+        // Charmap, pointers & screen drawing
+        AddIntrinsic("charmap_set_ptr", C128Type.Void, null, ("screenSlot", C128Type.U8), ("charSlot", C128Type.U8));
+        AddIntrinsic("char_ptr", C128Type.U8, null, ("vicBankBase", C128Type.U16), ("charAddr", C128Type.U16));
+        AddIntrinsic("screen_ptr", C128Type.U8, null, ("vicBankBase", C128Type.U16), ("screenAddr", C128Type.U16));
+        AddIntrinsic("screen_put", C128Type.Void, null, ("x", C128Type.U8), ("y", C128Type.U8), ("ch", C128Type.U8));
+        AddIntrinsic("screen_put_at", C128Type.Void, null, ("screenBase", C128Type.U16), ("x", C128Type.U8), ("y", C128Type.U8), ("ch", C128Type.U8));
+        AddIntrinsic("screen_color", C128Type.Void, null, ("x", C128Type.U8), ("y", C128Type.U8), ("color", C128Type.U8));
+        AddIntrinsic("screen_clear", C128Type.Void, null, ("fillCode", C128Type.U8), ("color", C128Type.U8));
+
+        // SID sound & sound banks
+        AddIntrinsic("sid_set_volume", C128Type.Void, null, ("volume", C128Type.U8));
+        AddIntrinsic("sid_voice_freq", C128Type.Void, null, ("voice", C128Type.U8), ("freq", C128Type.U16));
+        AddIntrinsic("sid_voice_pw", C128Type.Void, null, ("voice", C128Type.U8), ("pw", C128Type.U16));
+        AddIntrinsic("sid_voice_ctrl", C128Type.Void, null, ("voice", C128Type.U8), ("ctrl", C128Type.U8));
+        AddIntrinsic("sid_voice_adsr", C128Type.Void, null, ("voice", C128Type.U8), ("ad", C128Type.U8), ("sr", C128Type.U8));
+        AddIntrinsic("sid_filter", C128Type.Void, null, ("cutoff", C128Type.U16), ("resFilt", C128Type.U8), ("modeVol", C128Type.U8));
+        AddIntrinsic("sid_silence", C128Type.Void, null);
+
+        // Joysticks & keyboard
+        AddIntrinsic("joy_read", C128Type.U8, null, ("port", C128Type.U8));
+        AddIntrinsic("joy_up", C128Type.Bool, null, ("port", C128Type.U8));
+        AddIntrinsic("joy_down", C128Type.Bool, null, ("port", C128Type.U8));
+        AddIntrinsic("joy_left", C128Type.Bool, null, ("port", C128Type.U8));
+        AddIntrinsic("joy_right", C128Type.Bool, null, ("port", C128Type.U8));
+        AddIntrinsic("joy_fire", C128Type.Bool, null, ("port", C128Type.U8));
+        AddIntrinsic("key_scan_row", C128Type.U8, null, ("rowMask", C128Type.U8));
+        AddIntrinsic("key_pressed", C128Type.Bool, null, ("row", C128Type.U8), ("col", C128Type.U8));
     }
 
-    private void AddIntrinsic(string name, C128Type returnType, params (string Name, C128Type Type)[] parameters)
+    private void AddIntrinsic(string name, C128Type returnType, TargetPlatform? requiredTarget, params (string Name, C128Type Type)[] parameters)
     {
-        var fn = new FunctionSymbol(name, returnType, null, isIntrinsic: true, SourceSpan.Synthetic);
+        var fn = new FunctionSymbol(name, returnType, null, isIntrinsic: true, SourceSpan.Synthetic, requiredTarget);
         foreach (var (pName, pType) in parameters)
             fn.Parameters.Add(new VariableSymbol(pName, pType, StorageClass.Parameter, false, SourceSpan.Synthetic, $"__int_{name}_{pName}"));
         _model.Functions[name] = fn;
@@ -284,6 +354,58 @@ internal sealed class SemanticAnalyzer
         }
     }
 
+    private void AnalyzeEventHandlers(CompilationUnit unit)
+    {
+        var seenRasterLines = new HashSet<int>();
+        var seenSingleEvents = new HashSet<HardwareEventKind>();
+
+        foreach (var ev in unit.Events)
+        {
+            if (ev.Kind == HardwareEventKind.Raster)
+            {
+                if (ev.Argument is null)
+                {
+                    _diagnostics.Error("C128E271", "'on raster' requires a raster line number, e.g. 'on raster(100) { ... }'.", ev.Span);
+                }
+                else
+                {
+                    AnalyzeExpr(ev.Argument);
+                    if (TryEvalConstInt(ev.Argument, out long line))
+                    {
+                        if (line < 0 || line > 311)
+                            _diagnostics.Error("C128E272", $"Raster line {line} is out of range (valid PAL/NTSC range: 0..311).", ev.Argument.Span);
+                        else if (!seenRasterLines.Add((int)line))
+                            _diagnostics.Error("C128E273", $"Duplicate 'on raster({line})' event handler.", ev.Span);
+                        else
+                            ev.ResolvedParameter = (int)line;
+                    }
+                    else
+                    {
+                        _diagnostics.Error("C128E274", "Raster event line must be a compile-time constant.", ev.Argument.Span);
+                    }
+                }
+            }
+            else
+            {
+                if (ev.Argument is not null)
+                    _diagnostics.Error("C128E275", $"Event 'on {ev.EventName}' does not take an argument.", ev.Argument.Span);
+                if (!seenSingleEvents.Add(ev.Kind))
+                    _diagnostics.Error("C128E276", $"Duplicate 'on {ev.EventName}' event handler.", ev.Span);
+            }
+
+            _model.Events.Add(ev);
+            var locals = new List<VariableSymbol>();
+            _model.EventLocals[ev] = locals;
+
+            _currentEvent = ev;
+            _scopes.Clear();
+            PushScope();
+            AnalyzeBlock(ev.Body, createScope: false);
+            PopScope();
+            _currentEvent = null;
+        }
+    }
+
     private void AnalyzeFunctionBody(FunctionSymbol fn)
     {
         _currentFunction = fn;
@@ -389,6 +511,12 @@ internal sealed class SemanticAnalyzer
                 break;
 
             case ReturnStmt r:
+                if (_currentEvent is not null)
+                {
+                    if (r.Value is not null)
+                        _diagnostics.Error("C128E226", "Hardware event handler cannot return a value.", r.Value.Span);
+                    break;
+                }
                 if (_currentFunction!.Type.IsVoid)
                 {
                     if (r.Value is not null)
@@ -460,7 +588,8 @@ internal sealed class SemanticAnalyzer
             _diagnostics.Error("C128E212", $"Constant '{v.Name}' must be initialized.", v.Span);
         }
 
-        string label = $"l_{_currentFunction!.Name}_{v.Name}_{_localCounter++}";
+        string ownerName = _currentFunction?.Name ?? $"ev_{_currentEvent?.EventName}";
+        string label = $"l_{ownerName}_{v.Name}_{_localCounter++}";
         var sym = new VariableSymbol(v.Name, type, storage, v.IsZeroPage, v.Span, label)
         {
             CompileTimeValue = constVal
@@ -468,7 +597,10 @@ internal sealed class SemanticAnalyzer
         if (v.Initializer is not null) sym.WriteCount++;
 
         currentScope[v.Name] = sym;
-        _currentFunction.Locals.Add(sym);
+        if (_currentFunction is not null)
+            _currentFunction.Locals.Add(sym);
+        else if (_currentEvent is not null)
+            _model.EventLocals[_currentEvent].Add(sym);
         _model.VarDeclSymbols[v] = sym;
     }
 
@@ -652,6 +784,13 @@ internal sealed class SemanticAnalyzer
 
         c.ResolvedFunction = fn;
         fn.CallCount++;
+
+        if (fn.RequiredTarget.HasValue && fn.RequiredTarget.Value != _options.Target)
+        {
+            _diagnostics.Error("C128E270",
+                $"Intrinsic '{fn.Name}' is only available when targeting {fn.RequiredTarget.Value}, but current target is {_options.Target}.",
+                c.Span, $"Switch CompilerOptions.Target to TargetPlatform.{fn.RequiredTarget.Value} or remove the call.");
+        }
 
         if (c.Arguments.Count != fn.Parameters.Count)
         {
@@ -882,6 +1021,14 @@ internal sealed class SemanticAnalyzer
                 break;
             case TernaryExpr te when TryEvalConstInt(te.Condition, out long cv):
                 return TryEvalConstInt(cv != 0 ? te.ThenExpr : te.ElseExpr, out value);
+            case CallExpr call when call.Callee is "sprite_bank_ptr" or "char_ptr" or "screen_ptr" && call.Arguments.Count == 2:
+                if (TryEvalConstInt(call.Arguments[0], out long bankBase) && TryEvalConstInt(call.Arguments[1], out long targetAddr))
+                {
+                    int shift = call.Callee == "sprite_bank_ptr" ? 6 : (call.Callee == "char_ptr" ? 11 : 10);
+                    value = ((targetAddr - bankBase) >> shift) & 0xFF;
+                    return true;
+                }
+                break;
         }
         value = 0;
         return false;

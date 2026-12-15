@@ -15,7 +15,7 @@ namespace Tedd.Commodore.C128Compiler.CodeGen;
 /// - Hot scalars and pointers are automatically promoted to C128 safe zero-page slots.
 /// - Recursive functions save/restore their parameter and local frame on the hardware stack.
 /// </summary>
-internal sealed class CodeGenerator6502
+internal sealed partial class CodeGenerator6502
 {
     private readonly SemanticModel _model;
     private readonly CompilerOptions _options;
@@ -30,6 +30,7 @@ internal sealed class CodeGenerator6502
     private readonly Stack<(string BreakLabel, string? ContinueLabel)> _breakContinue = new();
     private int _labelCounter;
     private FunctionSymbol? _currentFunction;
+    private string? _eventExitLabel;
 
     // Compiler zero-page scratch slots (assigned from ZeroPageStart)
     private byte _zpR0L, _zpR0H;
@@ -57,15 +58,21 @@ internal sealed class CodeGenerator6502
         DetectRecursiveFunctions();
 
         // Entry point jump to main
-        Emit(new AsmComment("C128C compiled program entry"));
+        Emit(new AsmComment($"{_options.Target} compiled program entry ({_options.Profile} profile)"));
         Emit(new AsmLabel("__entry"));
 
         // Zero-initialize any zero-page globals that have initializers
         EmitZeroPageInitializers();
 
+        // Install zero-overhead hardware event handlers ONLY if declared
+        EmitEventSetup();
+
         Emit(new AsmInstr(AsmOp.JSR, AsmMode.Absolute, label: "fn_main", comment: "call main()"));
         if (_options.MainReturnsWithRts)
-            Emit(new AsmInstr(AsmOp.RTS, AsmMode.Implied, comment: "return to caller / BASIC 7.0"));
+            Emit(new AsmInstr(AsmOp.RTS, AsmMode.Implied, comment: "return to caller / BASIC"));
+
+        // Emit virtual hardware event ISRs ONLY if declared
+        EmitEventHandlers();
 
         // Emit functions
         foreach (var fn in _model.UserFunctions)
@@ -126,6 +133,14 @@ internal sealed class CodeGenerator6502
             if (_options.EnableOptimizations && !fn.IsReachableFromMain && fn.Name != "main") continue;
             allVars.AddRange(fn.Parameters);
             foreach (var loc in fn.Locals)
+            {
+                if (loc.Storage == StorageClass.Constant) continue;
+                allVars.Add(loc);
+            }
+        }
+        foreach (var evLocals in _model.EventLocals.Values)
+        {
+            foreach (var loc in evLocals)
             {
                 if (loc.Storage == StorageClass.Constant) continue;
                 allVars.Add(loc);
@@ -343,6 +358,11 @@ internal sealed class CodeGenerator6502
                 break;
 
             case ReturnStmt r:
+                if (_eventExitLabel is not null)
+                {
+                    Emit(new AsmInstr(AsmOp.JMP, AsmMode.Absolute, label: _eventExitLabel));
+                    break;
+                }
                 if (r.Value is not null)
                     EmitExpr(r.Value, _currentFunction!.Type);
                 Emit(new AsmInstr(AsmOp.RTS));
@@ -1225,7 +1245,10 @@ internal sealed class CodeGenerator6502
                 break;
             case "set_bank":
                 EmitExpr(args[0], C128Type.U8);
-                Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, 0xFF00, isVolatile: true, comment: "MMU CR"));
+                if (_options.Target == TargetPlatform.C64)
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.ZeroPage, 0x01, isVolatile: true, comment: "C64 6510 PLA"));
+                else
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, 0xFF00, isVolatile: true, comment: "C128 MMU CR"));
                 break;
             case "kernal_chrout":
                 EmitExpr(args[0], C128Type.U8);
@@ -1284,6 +1307,9 @@ internal sealed class CodeGenerator6502
                 Emit(new AsmInstr(AsmOp.LDA, AsmMode.Absolute, 0xD601, isVolatile: true, comment: "VDC data"));
                 break;
             }
+            default:
+                EmitHardwareIntrinsic(name, args);
+                break;
         }
     }
 
@@ -1383,19 +1409,26 @@ internal sealed class CodeGenerator6502
     private void EmitLoadIndex(IndexExpr idx)
     {
         var elemType = idx.ResolvedType!;
-        // Fast path: 8-bit static array indexed by 8-bit expression -> LDA arr,X
+        // Fast path: 8-bit static/hardware array indexed by 8-bit expression -> LDA arr,X
         if (idx.Target is IdentifierExpr { ResolvedSymbol: VariableSymbol arr } && arr.Type.IsArray && elemType.Is8Bit && !arr.IsInZeroPage)
         {
+            bool isAbs = arr.Storage == StorageClass.AbsoluteHardware;
             if (idx.Index is IntLiteralExpr il)
             {
-                Emit(new AsmInstr(AsmOp.LDA, AsmMode.Absolute, label: arr.UniqueLabel, labelOffset: (int)il.Value, isVolatile: elemType.IsVolatile));
+                if (isAbs)
+                    Emit(new AsmInstr(AsmOp.LDA, AsmMode.Absolute, (arr.AllocatedAddress + (int)il.Value) & 0xFFFF, isVolatile: elemType.IsVolatile));
+                else
+                    Emit(new AsmInstr(AsmOp.LDA, AsmMode.Absolute, label: arr.UniqueLabel, labelOffset: (int)il.Value, isVolatile: elemType.IsVolatile));
                 return;
             }
             if (idx.Index.ResolvedType?.Is8Bit == true)
             {
                 EmitExpr(idx.Index, C128Type.U8);
                 Emit(new AsmInstr(AsmOp.TAX));
-                Emit(new AsmInstr(AsmOp.LDA, AsmMode.AbsoluteX, label: arr.UniqueLabel, isVolatile: elemType.IsVolatile));
+                if (isAbs)
+                    Emit(new AsmInstr(AsmOp.LDA, AsmMode.AbsoluteX, arr.AllocatedAddress, isVolatile: elemType.IsVolatile));
+                else
+                    Emit(new AsmInstr(AsmOp.LDA, AsmMode.AbsoluteX, label: arr.UniqueLabel, isVolatile: elemType.IsVolatile));
                 return;
             }
         }
@@ -1406,18 +1439,25 @@ internal sealed class CodeGenerator6502
 
     private void EmitStoreIndex(IndexExpr idx, C128Type elemType)
     {
-        // Fast path: 8-bit static array indexed by constant or 8-bit var
+        // Fast path: 8-bit static/hardware array indexed by constant or 8-bit var
         if (idx.Target is IdentifierExpr { ResolvedSymbol: VariableSymbol arr } && arr.Type.IsArray && elemType.Is8Bit && !arr.IsInZeroPage)
         {
+            bool isAbs = arr.Storage == StorageClass.AbsoluteHardware;
             if (idx.Index is IntLiteralExpr il)
             {
-                Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, label: arr.UniqueLabel, labelOffset: (int)il.Value, isVolatile: elemType.IsVolatile));
+                if (isAbs)
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, (arr.AllocatedAddress + (int)il.Value) & 0xFFFF, isVolatile: elemType.IsVolatile));
+                else
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.Absolute, label: arr.UniqueLabel, labelOffset: (int)il.Value, isVolatile: elemType.IsVolatile));
                 return;
             }
             if (idx.Index is IdentifierExpr { ResolvedSymbol: VariableSymbol iv } && iv.Type.Is8Bit && iv.Storage != StorageClass.Constant)
             {
                 EmitVarInstruction(AsmOp.LDX, iv, 0);
-                Emit(new AsmInstr(AsmOp.STA, AsmMode.AbsoluteX, label: arr.UniqueLabel, isVolatile: elemType.IsVolatile));
+                if (isAbs)
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.AbsoluteX, arr.AllocatedAddress, isVolatile: elemType.IsVolatile));
+                else
+                    Emit(new AsmInstr(AsmOp.STA, AsmMode.AbsoluteX, label: arr.UniqueLabel, isVolatile: elemType.IsVolatile));
                 return;
             }
         }

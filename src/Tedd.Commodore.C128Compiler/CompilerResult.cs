@@ -10,6 +10,11 @@ namespace Tedd.Commodore.C128Compiler;
 public sealed class OptimizationStats
 {
     public int ConstantsFolded { get; set; }
+    public int ConstantCallsFolded { get; set; }
+    public int ConstantsPropagated { get; set; }
+    public int BranchesFolded { get; set; }
+    public int FunctionsInlined { get; set; }
+    public int LoopsUnrolled { get; set; }
     public int AlgebraicSimplifications { get; set; }
     public int StrengthReductions { get; set; }
     public int DeadStatementsRemoved { get; set; }
@@ -18,14 +23,16 @@ public sealed class OptimizationStats
     public int ZeroPageVariablesAllocated { get; set; }
     public int TailCallsOptimized { get; set; }
     public int LongBranchesRelaxed { get; set; }
+    public int HardwareEventsCompiled { get; set; }
 }
 
 /// <summary>
-/// Result of compiling C128C source code.
+/// Result of compiling C128C source code for Commodore 128 or Commodore 64.
 /// </summary>
 public sealed class CompilerResult
 {
     public bool Success { get; init; }
+    public TargetPlatform Target { get; init; }
     public byte[] MachineCode { get; init; } = System.Array.Empty<byte>();
     public byte[] PrgBytes { get; init; } = System.Array.Empty<byte>();
     public ushort LoadAddress { get; init; }

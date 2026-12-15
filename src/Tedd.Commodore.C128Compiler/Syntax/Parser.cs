@@ -59,13 +59,19 @@ internal sealed class Parser
                 continue;
             }
 
+            if (Current.Kind == TokenKind.KwOn)
+            {
+                unit.Events.Add(ParseEventHandler());
+                continue;
+            }
+
             if (Current.Kind == TokenKind.KwStruct && Peek(1).Kind == TokenKind.Identifier && Peek(2).Kind == TokenKind.LBrace)
             {
                 unit.Structs.Add(ParseStructDecl());
                 continue;
             }
 
-            if (LooksLikeTypeStart())
+            if (Current.Kind is TokenKind.KwInline or TokenKind.KwNoInline || LooksLikeTypeStart())
             {
                 ParseTopLevelDecl(unit);
             }
@@ -105,9 +111,47 @@ internal sealed class Parser
         return new StructDecl(name.Text, fields, SourceSpan.Combine(start.Span, close.Span));
     }
 
+    private EventHandlerDecl ParseEventHandler()
+    {
+        var start = Advance(); // on
+        var evName = Expect(TokenKind.Identifier, "hardware event name (raster, sprite_collision, sprite_bg_collision, cia1_timer, irq, nmi)");
+        Expr? arg = null;
+        if (Match(TokenKind.LParen))
+        {
+            arg = ParseExpression();
+            Expect(TokenKind.RParen, "')' after event parameter");
+        }
+        var body = ParseBlock();
+        var kind = evName.Text switch
+        {
+            "raster" => HardwareEventKind.Raster,
+            "sprite_collision" => HardwareEventKind.SpriteCollision,
+            "sprite_bg_collision" => HardwareEventKind.SpriteBgCollision,
+            "cia1_timer" => HardwareEventKind.Cia1Timer,
+            "irq" => HardwareEventKind.Irq,
+            "nmi" => HardwareEventKind.Nmi,
+            _ => ReportUnknownEvent(evName)
+        };
+        return new EventHandlerDecl(kind, evName.Text, arg, body, SourceSpan.Combine(start.Span, body.Span));
+    }
+
+    private HardwareEventKind ReportUnknownEvent(Token tok)
+    {
+        _diagnostics.Error("C128E107", $"Unknown hardware event '{tok.Text}'.", tok.Span,
+            "Supported events: raster(line), sprite_collision, sprite_bg_collision, cia1_timer, irq, nmi.");
+        return HardwareEventKind.Irq;
+    }
+
     private void ParseTopLevelDecl(CompilationUnit unit)
     {
         var startSpan = Current.Span;
+        bool isInlineHint = false;
+        bool isNoInline = false;
+        while (Current.Kind is TokenKind.KwInline or TokenKind.KwNoInline)
+        {
+            if (Match(TokenKind.KwInline)) isInlineHint = true;
+            if (Match(TokenKind.KwNoInline)) isNoInline = true;
+        }
         bool isZp = false;
         var type = ParseType(out isZp);
         var nameTok = Expect(TokenKind.Identifier, "identifier");
@@ -139,10 +183,13 @@ internal sealed class Parser
             }
             Expect(TokenKind.RParen, "')' after parameter list");
             var body = ParseBlock();
-            unit.Functions.Add(new FunctionDecl(type, nameTok.Text, parameters, body, SourceSpan.Combine(startSpan, body.Span)));
+            unit.Functions.Add(new FunctionDecl(type, nameTok.Text, parameters, body,
+                SourceSpan.Combine(startSpan, body.Span), isInlineHint, isNoInline));
         }
         else
         {
+            if (isInlineHint || isNoInline)
+                _diagnostics.Error("C128E108", "'inline'/'noinline' can only be applied to functions.", startSpan);
             var globalVar = FinishVarDecl(type, nameTok, isZp, startSpan);
             unit.Globals.Add(globalVar);
         }

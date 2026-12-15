@@ -313,10 +313,10 @@ public sealed class C128CompilerExecutionTests
     public void LongBranchRelaxation_HandlesBranchesOver127Bytes()
     {
         var sb = new StringBuilder();
+        sb.AppendLine("volatile byte flag_in @ 0x305F;");
         sb.AppendLine("volatile byte out_val @ 0x3060;");
         sb.AppendLine("void main() {");
-        sb.AppendLine("    byte flag = 0;");
-        sb.AppendLine("    if (flag == 1) {");
+        sb.AppendLine("    if (flag_in == 1) {");
         // Emit > 150 bytes of non-eliminated volatile writes inside the taken branch
         for (int i = 0; i < 40; i++)
             sb.AppendLine($"        poke(0x3100 + {i}, {i});");

@@ -37,13 +37,13 @@ public static class C128Compiler
             return Fail(diagnostics, stats);
 
         // 4. Semantic Analysis & Type Checking
-        var sema = new SemanticAnalyzer(diagnostics);
+        var sema = new SemanticAnalyzer(diagnostics, options);
         var model = sema.Analyze(unit);
 
         if (diagnostics.HasErrors)
-            return Fail(diagnostics, stats);
+            return Fail(diagnostics, stats, options.Target);
 
-        // 5. Static Analysis (flow, uninitialized vars, unused symbols, C128 hardware/ROM checks)
+        // 5. Static Analysis (flow, uninitialized vars, unused symbols, C64/C128 hardware/ROM checks)
         var staticAnalyzer = new StaticAnalyzer(sema, model, diagnostics, options);
         staticAnalyzer.Analyze(unit);
 
@@ -51,21 +51,21 @@ public static class C128Compiler
             diagnostics.PromoteWarningsToErrors();
 
         if (diagnostics.HasErrors)
-            return Fail(diagnostics, stats);
+            return Fail(diagnostics, stats, options.Target);
 
-        // 6. AST / IR Optimization
+        // 6. AST / IR Optimization (const-call folding, propagation, if/switch folding, selective inlining, unrolling)
         if (options.EnableOptimizations)
         {
-            var optimizer = new AstOptimizer(sema, model, stats);
+            var optimizer = new AstOptimizer(sema, model, options, stats);
             optimizer.Optimize(unit);
         }
 
-        // 7. MOS 8502 / 6502 Code Generation
+        // 7. MOS 6510 / 8502 Code Generation
         var codegen = new CodeGenerator6502(model, options, diagnostics, stats);
         var asmItems = codegen.Generate(unit);
 
         if (diagnostics.HasErrors)
-            return Fail(diagnostics, stats);
+            return Fail(diagnostics, stats, options.Target);
 
         // 8. Peephole Optimization
         if (options.EnablePeepholeOptimizations)
@@ -74,7 +74,7 @@ public static class C128Compiler
             asmItems = peephole.Optimize(asmItems);
         }
 
-        // 9. Machine Code & C128 PRG Emission
+        // 9. Machine Code & C64/C128 PRG Emission
         var emitter = new MachineCodeEmitter(options, diagnostics, stats);
         var (machineCode, prgBytes, loadAddr, entryPoint, listing, symbols) = emitter.Emit(asmItems);
 
@@ -84,6 +84,7 @@ public static class C128Compiler
         return new CompilerResult
         {
             Success = !diagnostics.HasErrors,
+            Target = options.Target,
             MachineCode = machineCode,
             PrgBytes = prgBytes,
             LoadAddress = loadAddr,
@@ -95,9 +96,10 @@ public static class C128Compiler
         };
     }
 
-    private static CompilerResult Fail(DiagnosticBag diagnostics, OptimizationStats stats) => new()
+    private static CompilerResult Fail(DiagnosticBag diagnostics, OptimizationStats stats, TargetPlatform target = TargetPlatform.C128) => new()
     {
         Success = false,
+        Target = target,
         Diagnostics = diagnostics.Items,
         Stats = stats
     };
