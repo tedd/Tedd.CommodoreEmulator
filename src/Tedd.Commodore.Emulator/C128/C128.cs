@@ -35,6 +35,7 @@ public sealed class C128 : CommodoreMachine
 
     private bool _z80Running;
     private int _z80Budget;
+    private double _z80ScaledBudget;
 
     public override MachineModel Model => MachineModel.C128;
 
@@ -55,6 +56,7 @@ public sealed class C128 : CommodoreMachine
         Memory.Cia1 = Cia1;
         Memory.Cia2 = Cia2;
         Memory.Vdc = Vdc;
+        Memory.IoAccessed = OnIoAccessed;
         IecPort = Iec.Attach("C128");
 
         // CIA1: port A drives the keyboard rows (and reads joystick 2), port B reads the columns (and joystick 1);
@@ -81,6 +83,23 @@ public sealed class C128 : CommodoreMachine
         byte pa = Cia2.PortAOutput;
         Memory.VicBank = ~pa & 3;
         IecPort.Set(pullAtn: (pa & 0x08) != 0, pullClk: (pa & 0x10) != 0, pullData: (pa & 0x20) != 0);
+    }
+
+    private void OnIoAccessed()
+    {
+        if (!Cpu.InFastBurst)
+            return;
+        UpdateCia2PortA();
+        Cpu.Rdy = !Vic.Ba;
+        Cpu.Irq = Vic.Irq || Cia1.IrqLine || Memory.Expansion is { Irq: true };
+        Cpu.Nmi = Cia2.IrqLine || Keyboard.RestorePressed || Memory.Expansion is { Nmi: true };
+        if (Mmu.Z80Active)
+            Cpu.RequestBurstExit();
+    }
+
+    protected override void OnClockSettingsChanged()
+    {
+        _z80ScaledBudget = 0.0;
     }
 
     /// <summary>The 40/80 DISPLAY key: true = 40 columns (key up). The KERNAL reads it at reset and on ESC X.</summary>
@@ -117,6 +136,7 @@ public sealed class C128 : CommodoreMachine
         Z80.Reset();
         _z80Running = Mmu.Z80Active;
         _z80Budget = 0;
+        _z80ScaledBudget = 0.0;
         ResetCommon();
         UpdateCia2PortA();
     }
@@ -139,20 +159,41 @@ public sealed class C128 : CommodoreMachine
             Z80.SetNmi(nmi);
             if (!Vic.Ba)
             {
-                _z80Budget += 2;
-                while (_z80Budget > 0)
+                if (!IsCpuFrequencyScaled)
                 {
-                    _z80Budget -= Z80.Step();
-                    if (!Mmu.Z80Active)
+                    _z80Budget += 2;
+                    while (_z80Budget > 0)
                     {
-                        _z80Running = false;
-                        _z80Budget = 0;
-                        break;
+                        _z80Budget -= Z80.Step();
+                        if (!Mmu.Z80Active)
+                        {
+                            _z80Running = false;
+                            _z80Budget = 0;
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    _z80ScaledBudget += 2.0 * SpeedMultiplier;
+                    double maxZ80Cap = Math.Max(32.0, SpeedMultiplier * 128.0);
+                    if (_z80ScaledBudget > maxZ80Cap)
+                        _z80ScaledBudget = maxZ80Cap;
+                    while (_z80ScaledBudget >= 1.0)
+                    {
+                        _z80ScaledBudget -= Z80.Step();
+                        if (!Mmu.Z80Active)
+                        {
+                            _z80Running = false;
+                            _z80Budget = 0;
+                            _z80ScaledBudget = 0.0;
+                            break;
+                        }
                     }
                 }
             }
         }
-        else
+        else if (!IsCpuFrequencyScaled)
         {
             Cpu.Rdy = !Vic.Ba;
             Cpu.Irq = irq;
@@ -169,10 +210,47 @@ public sealed class C128 : CommodoreMachine
                 _z80Budget = 0;
             }
         }
+        else
+        {
+            Cpu.Rdy = !Vic.Ba;
+            Cpu.Irq = irq;
+            Cpu.Nmi = nmi;
+            ClockScaled8502();
+            if (Mmu.Z80Active && Cpu.AtInstructionBoundary)
+            {
+                _z80Running = true;
+                _z80Budget = 0;
+                _z80ScaledBudget = 0.0;
+                CpuCycleAccumulator = 0.0;
+            }
+        }
 
         Audio.Clock();
         Vdc.Clock();
         ClockPeripherals();
+    }
+
+    private void ClockScaled8502()
+    {
+        double mult = SpeedMultiplier * (Vic.FastMode ? 2.0 : 1.0);
+        CpuCycleAccumulator += mult;
+        double maxCap = Math.Max(16.0, mult * 64.0);
+        if (CpuCycleAccumulator > maxCap)
+            CpuCycleAccumulator = maxCap;
+
+        long due = (long)CpuCycleAccumulator;
+        if (due <= 0)
+            return;
+
+        if (due == 1 || !Cpu.Rdy)
+        {
+            CpuCycleAccumulator -= 1.0;
+            Cpu.Clock();
+            return;
+        }
+
+        long ran = Cpu.RunCyclesAtLeast(due);
+        CpuCycleAccumulator -= ran > 0 ? ran : 1.0;
     }
 
     /// <inheritdoc />

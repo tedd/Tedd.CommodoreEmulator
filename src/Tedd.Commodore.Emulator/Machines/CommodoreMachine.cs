@@ -38,14 +38,56 @@ public abstract class CommodoreMachine
     /// <summary>The 1541's own clock in Hz.</summary>
     public const double DriveClockFrequency = 1_000_000.0;
 
+    /// <summary>PAL system clock in Hz (0.985248 MHz).</summary>
+    public const double PalClockFrequency = 985248.0;
+    /// <summary>NTSC system clock in Hz (1.022727 MHz).</summary>
+    public const double NtscClockFrequency = 1022727.0;
+    /// <summary>PAL default clock in MHz (0.985248).</summary>
+    public const double PalClockFrequencyMhz = PalClockFrequency / 1_000_000.0;
+    /// <summary>NTSC default clock in MHz (1.022727).</summary>
+    public const double NtscClockFrequencyMhz = NtscClockFrequency / 1_000_000.0;
+    /// <summary>Cycles per PAL frame (63 x 312 = 19,656).</summary>
+    public const int PalCyclesPerFrame = VicII.PalCyclesPerLine * VicII.PalLinesPerFrame;
+    /// <summary>Cycles per NTSC frame (65 x 263 = 17,095).</summary>
+    public const int NtscCyclesPerFrame = VicII.NtscCyclesPerLine * VicII.NtscLinesPerFrame;
+    /// <summary>PAL frame rate in Hz (~50.125 Hz).</summary>
+    public const double PalFrameRate = PalClockFrequency / PalCyclesPerFrame;
+    /// <summary>NTSC frame rate in Hz (~59.826 Hz).</summary>
+    public const double NtscFrameRate = NtscClockFrequency / NtscCyclesPerFrame;
+    /// <summary>PAL CIA Time-of-Day reference in Hz.</summary>
+    public const int PalTodHz = 50;
+    /// <summary>NTSC CIA Time-of-Day reference in Hz.</summary>
+    public const int NtscTodHz = 60;
+
+    /// <summary>Returns the default system clock frequency in Hz for <paramref name="standard"/>.</summary>
+    public static double GetClockFrequency(VideoStandard standard) =>
+        standard == VideoStandard.Ntsc ? NtscClockFrequency : PalClockFrequency;
+
+    /// <summary>Returns the default system clock frequency in MHz for <paramref name="standard"/>.</summary>
+    public static double GetDefaultFrequencyMhz(VideoStandard standard) =>
+        standard == VideoStandard.Ntsc ? NtscClockFrequencyMhz : PalClockFrequencyMhz;
+
     protected const int ClockInt = 985248;
+    protected const int NtscClockInt = 1022727;
     protected const int DriveClockInt = 1_000_000;
     protected const int TodHz = 50;
 
+    private VideoStandard _videoStandard = VideoStandard.Pal;
+    private bool _useCustomFrequency;
+    private double _customFrequencyMhz = PalClockFrequencyMhz;
+    private ClockScalingMode _clockScalingMode = ClockScalingMode.CpuOnly;
+    private int _currentClockInt = ClockInt;
+    private int _currentTodHz = PalTodHz;
     private int _todAccumulator;
     private int _driveAccumulator;
     private readonly Queue<byte> _typeAhead = new();
     private Action? _injectWhenReady;
+
+    /// <summary>Fractional CPU cycle accumulator used when <see cref="IsCpuFrequencyScaled"/> is active.</summary>
+    protected double CpuCycleAccumulator;
+
+    /// <summary>True when <see cref="ClockScalingMode.CpuOnly"/> custom frequency scaling differs from 1x.</summary>
+    protected bool IsCpuFrequencyScaled { get; private set; }
 
     /// <summary>Set by the VIC at the end of its last cycle; <see cref="RunFrame"/> runs until it is.</summary>
     protected bool FrameDone;
@@ -70,6 +112,128 @@ public abstract class CommodoreMachine
     /// <summary>Frames completed since power-on.</summary>
     public long Frames { get; protected set; }
 
+    /// <summary>
+    /// Active video standard (PAL 0.985248 MHz / 50 Hz or NTSC 1.022727 MHz / 60 Hz).
+    /// When <see cref="UseCustomFrequency"/> is false, changing the standard also updates <see cref="FrequencyMhz"/>
+    /// (and syncs <see cref="CustomFrequencyMhz"/>) to the standard's default MHz.
+    /// </summary>
+    public VideoStandard VideoStandard
+    {
+        get => _videoStandard;
+        set
+        {
+            if (value is not (VideoStandard.Pal or VideoStandard.Ntsc))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            if (_videoStandard == value)
+                return;
+            _videoStandard = value;
+            _currentClockInt = value == VideoStandard.Ntsc ? NtscClockInt : ClockInt;
+            _currentTodHz = value == VideoStandard.Ntsc ? NtscTodHz : PalTodHz;
+            _todAccumulator = 0;
+            _driveAccumulator = 0;
+            if (!_useCustomFrequency)
+                _customFrequencyMhz = GetDefaultFrequencyMhz(value);
+            Vic.Standard = value;
+            RefreshClockScalingState();
+        }
+    }
+
+    /// <summary>Default clock frequency in MHz for the active <see cref="VideoStandard"/> (0.985248 PAL, 1.022727 NTSC).</summary>
+    public double DefaultFrequencyMhz => GetDefaultFrequencyMhz(_videoStandard);
+
+    /// <summary>
+    /// False (default) locks <see cref="FrequencyMhz"/> to <see cref="DefaultFrequencyMhz"/> for the active PAL/NTSC standard;
+    /// true overrides <see cref="FrequencyMhz"/> with <see cref="CustomFrequencyMhz"/>.
+    /// </summary>
+    public bool UseCustomFrequency
+    {
+        get => _useCustomFrequency;
+        set
+        {
+            if (_useCustomFrequency == value)
+                return;
+            _useCustomFrequency = value;
+            if (!value)
+                _customFrequencyMhz = DefaultFrequencyMhz;
+            RefreshClockScalingState();
+        }
+    }
+
+    /// <summary>User-specified frequency in MHz (any finite positive <see cref="double"/>, e.g. 0.1, 1.0, 1000, 10000).</summary>
+    public double CustomFrequencyMhz
+    {
+        get => _customFrequencyMhz;
+        set
+        {
+            if (!(value > 0.0) || double.IsNaN(value) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(nameof(value), "Frequency in MHz must be a finite positive number.");
+            if (Math.Abs(_customFrequencyMhz - value) < 1e-12)
+                return;
+            _customFrequencyMhz = value;
+            RefreshClockScalingState();
+        }
+    }
+
+    /// <summary>Effective target clock frequency in MHz (<see cref="CustomFrequencyMhz"/> when <see cref="UseCustomFrequency"/> is true, otherwise <see cref="DefaultFrequencyMhz"/>).</summary>
+    public double FrequencyMhz => _useCustomFrequency ? _customFrequencyMhz : DefaultFrequencyMhz;
+
+    /// <summary>Controls whether custom MHz scales only the active CPU or the entire machine in lockstep.</summary>
+    public ClockScalingMode ClockScalingMode
+    {
+        get => _clockScalingMode;
+        set
+        {
+            if (value is not (ClockScalingMode.CpuOnly or ClockScalingMode.WholeMachine))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            if (_clockScalingMode == value)
+                return;
+            _clockScalingMode = value;
+            RefreshClockScalingState();
+        }
+    }
+
+    /// <summary>Ratio of <see cref="FrequencyMhz"/> to <see cref="DefaultFrequencyMhz"/> (1.0 at standard PAL/NTSC speed).</summary>
+    public double SpeedMultiplier => FrequencyMhz / DefaultFrequencyMhz;
+
+    /// <summary>Base system clock in Hz for the active <see cref="VideoStandard"/> (985,248 PAL or 1,022,727 NTSC).</summary>
+    public double CurrentClockFrequency => GetClockFrequency(_videoStandard);
+
+    /// <summary>System cycles per VIC-II frame for the active <see cref="VideoStandard"/> (19,656 PAL or 17,095 NTSC).</summary>
+    public int CurrentCyclesPerFrame => _videoStandard == VideoStandard.Ntsc ? NtscCyclesPerFrame : PalCyclesPerFrame;
+
+    /// <summary>Base video refresh rate in Hz for the active <see cref="VideoStandard"/> (~50.125 PAL or ~59.826 NTSC).</summary>
+    public double CurrentFrameRate => CurrentClockFrequency / CurrentCyclesPerFrame;
+
+    /// <summary>
+    /// Host target frame rate in Hz: equals <see cref="CurrentFrameRate"/> in <see cref="ClockScalingMode.CpuOnly"/>
+    /// mode, and scales by <see cref="SpeedMultiplier"/> in <see cref="ClockScalingMode.WholeMachine"/> mode.
+    /// </summary>
+    public double TargetFrameRate =>
+        _clockScalingMode == ClockScalingMode.WholeMachine
+            ? CurrentFrameRate * SpeedMultiplier
+            : CurrentFrameRate;
+
+    private void RefreshClockScalingState()
+    {
+        CpuCycleAccumulator = 0.0;
+        double mult = SpeedMultiplier;
+        IsCpuFrequencyScaled = _useCustomFrequency
+            && _clockScalingMode == ClockScalingMode.CpuOnly
+            && Math.Abs(mult - 1.0) > 1e-9;
+
+        if (Audio is not null)
+        {
+            double audioClock = _clockScalingMode == ClockScalingMode.WholeMachine
+                ? FrequencyMhz * 1_000_000.0
+                : CurrentClockFrequency;
+            Audio.SetClockFrequency(audioClock);
+        }
+        OnClockSettingsChanged();
+    }
+
+    /// <summary>Hook for derived machines when clock/scaling parameters change.</summary>
+    protected virtual void OnClockSettingsChanged() { }
+
     /// <summary>The 1541 DOS ROM of the machine's ROM set, or null when there is none.</summary>
     protected abstract byte[]? DriveRom { get; }
 
@@ -81,10 +245,11 @@ public abstract class CommodoreMachine
     /// <summary>The parts of a cycle both machines share: CIA TOD ticks, the 1541 at its own clock, the cycle counter.</summary>
     protected void ClockPeripherals()
     {
-        _todAccumulator += TodHz;
-        if (_todAccumulator >= ClockInt)
+        int clockInt = _currentClockInt;
+        _todAccumulator += _currentTodHz;
+        if (_todAccumulator >= clockInt)
         {
-            _todAccumulator -= ClockInt;
+            _todAccumulator -= clockInt;
             Cia1.TodTick();
             Cia2.TodTick();
         }
@@ -92,9 +257,9 @@ public abstract class CommodoreMachine
         if (Drive is { } drive)
         {
             _driveAccumulator += DriveClockInt;
-            while (_driveAccumulator >= ClockInt)
+            while (_driveAccumulator >= clockInt)
             {
-                _driveAccumulator -= ClockInt;
+                _driveAccumulator -= clockInt;
                 drive.Clock();
             }
         }
@@ -146,6 +311,7 @@ public abstract class CommodoreMachine
     /// <summary>Called by the machine's own reset after the chips were reset.</summary>
     protected void ResetCommon()
     {
+        CpuCycleAccumulator = 0.0;
         Drive?.Reset();
         Keyboard.ReleaseAll();
         _typeAhead.Clear();

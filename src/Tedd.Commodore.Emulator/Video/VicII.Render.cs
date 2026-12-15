@@ -1,3 +1,5 @@
+using Tedd.Commodore.Emulator.Machines;
+
 namespace Tedd.Commodore.Emulator.Video;
 
 /// <summary>
@@ -9,10 +11,25 @@ public sealed partial class VicII
     /// <summary>Renders the 8 pixels of the current cycle into <see cref="Frame"/>.</summary>
     private void RenderCycle()
     {
-        int fb = _line * FrameWidth + (_cycle - 1) * 8;
-        // X coordinate of pixel 0 of this cycle: $194 + 8 * (cycle - 1), wrapping from $1F7 to $000 (3.6.3).
-        int x = FirstXOfLine + (_cycle - 1) * 8;
-        if (x >= FrameWidth) x -= FrameWidth;
+        int fb = _line * _frameWidth + (_cycle - 1) * 8;
+        int x;
+        if (_standard == VideoStandard.Pal)
+        {
+            // PAL 6569: $194 + 8 * (cycle - 1), wrapping from $1F7 to $000 (3.6.3).
+            x = FirstXOfLine + (_cycle - 1) * 8;
+            if (x >= FrameWidth) x -= FrameWidth;
+        }
+        else if (_cycle <= 64)
+        {
+            // NTSC 6567R8: cycles 1..64 cover all 512 9-bit X coordinates ($19C..$1FF, $000..$19B).
+            x = (NtscFirstXOfLine + (_cycle - 1) * 8) & 0x1FF;
+        }
+        else
+        {
+            // Extra horizontal blanking cycle 65: hold outside 0..$1FF so no 9-bit sprite X matches twice.
+            x = 0x200;
+        }
+        int wrapAt = _lastX + 1;
 
         byte r11 = _regs[0x11];
         byte r16 = _regs[0x16];
@@ -30,7 +47,7 @@ public sealed partial class VicII
 
         for (int p = 0; p < 8; p++, x++)
         {
-            if (x > LastX) x = 0;
+            if (x == wrapAt && _cycle <= 13) x = 0;
 
             // Border unit (3.9), comparisons on the X coordinate of the pixel about to be displayed:
             // rule 1: right compare sets the main flip-flop;

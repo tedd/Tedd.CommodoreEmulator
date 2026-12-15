@@ -1,4 +1,6 @@
+using System.Globalization;
 using Tedd.Commodore.Emulator.C64;
+using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Emulator.Media;
 using Tedd.Commodore.Emulator.Tools;
 using Tedd.Commodore.Hosting;
@@ -51,10 +53,16 @@ public partial class MainPage : ContentPage
     private string? _diskPath;
     private string _romDescription = "";
     private bool _started;
+    private VideoStandard _videoStandard = VideoStandard.Pal;
+    private bool _useCustomFrequency;
+    private double _customFrequencyMhz = CommodoreMachine.PalClockFrequencyMhz;
+    private ClockScalingMode _clockScalingMode = ClockScalingMode.CpuOnly;
+    private bool _suppressClockUiEvents;
 
     public MainPage()
     {
         InitializeComponent();
+        SyncClockControls();
     }
 
     private async void Page_Loaded(object? sender, EventArgs e)
@@ -75,6 +83,10 @@ public partial class MainPage : ContentPage
 
         var bindings = KeyBindings.LoadOrDefault(BindingsPath);
         var session = new EmulatorSession(roms, sampleRate: 44100, attachDrive: true, bindings: bindings);
+        session.VideoStandard = _videoStandard;
+        session.ClockScalingMode = _clockScalingMode;
+        session.CustomFrequencyMhz = _customFrequencyMhz;
+        session.UseCustomFrequency = _useCustomFrequency;
         _session = session;
 
         _videoSink = new MauiVideoSink();
@@ -116,7 +128,13 @@ public partial class MainPage : ContentPage
         // behind simply asks later. See MauiVideoSink.RequestFrame.
         _frameTimer = Dispatcher.CreateTimer();
         _frameTimer.Interval = NormalFrameInterval;
-        _frameTimer.Tick += (_, _) => _videoSink?.RequestFrame();
+        _frameTimer.Tick += (_, _) =>
+        {
+            if (_videoSink is null) return;
+            if (_videoSink.SizeChanged)
+                Screen.Source = _videoSink.RecreateBitmap();
+            _videoSink.RequestFrame();
+        };
         _frameTimer.Start();
         _runner.Start();
     }
@@ -166,6 +184,7 @@ public partial class MainPage : ContentPage
         if (_runner is null || _session is null) return;
         FpsText.Text = $"{_runner.MeasuredFps:0.0} fps";
         StateText.Text = _runner.Paused ? "Frozen" : _runner.Warp ? "Warp" : "Running";
+        TimingText.Text = $"{(_videoStandard == VideoStandard.Ntsc ? "NTSC" : "PAL")} · {FormatMhz(_session.FrequencyMhz)} MHz";
         var drive = _session.Machine.Drive;
         if (drive is null)
         {
@@ -225,6 +244,8 @@ public partial class MainPage : ContentPage
         MemoryViewerMenu.Text = Label("Memory Viewer / Editor...", Gesture(SystemCommand.MemoryViewer, "Alt+M"));
         SpriteViewerMenu.Text = Label("Sprite Viewer...", Gesture(SystemCommand.SpriteViewer, "Alt+S"));
         DriveMenu.Text = _session.Machine.Drive is not null ? "✓ 1541 Drive (device 8)" : "1541 Drive (device 8)";
+        PalMenu.Text = _videoStandard == VideoStandard.Pal ? "✓ PAL (0.985248 MHz, 50 Hz)" : "PAL (0.985248 MHz, 50 Hz)";
+        NtscMenu.Text = _videoStandard == VideoStandard.Ntsc ? "✓ NTSC (1.022727 MHz, 60 Hz)" : "NTSC (1.022727 MHz, 60 Hz)";
     }
 
     private static string Label(string text, string gesture) => gesture.Length == 0 ? text : text + "    " + gesture;
@@ -278,6 +299,7 @@ public partial class MainPage : ContentPage
     private void OnKeyDown(PhysicalKeyEvent e)
     {
         if (_session is null || _runner is null || _keyboard is null) return;
+        if (FrequencyMhzEntry.IsFocused) return;
         if (e.IsRepeat) { e.Handled = true; return; }
 
         if (_keyboard.AltDown)
@@ -306,6 +328,7 @@ public partial class MainPage : ContentPage
     private void OnKeyUp(PhysicalKeyEvent e)
     {
         if (_session is null || _runner is null) return;
+        if (FrequencyMhzEntry.IsFocused) return;
         var session = _session;
         var code = e.Code;
         _runner.Invoke(() => session.KeyUp(code));
@@ -449,9 +472,16 @@ public partial class MainPage : ContentPage
         try
         {
             var session = _session;
-            int width = _videoSink?.Width ?? 384, height = _videoSink?.Height ?? 272;
-            var pixels = new uint[width * height];
-            _runner.Invoke(() => new VideoFrame(session.Machine.Vic.Frame, session.Machine.Frames).CopyVisible(pixels));
+            int width = 0, height = 0;
+            uint[] pixels = Array.Empty<uint>();
+            _runner.Invoke(() =>
+            {
+                var frame = session.CurrentFrame;
+                width = frame.Width;
+                height = frame.Height;
+                pixels = new uint[width * height];
+                frame.CopyVisible(pixels);
+            });
             PngWriter.Save(path, width, height, pixels);
         }
         catch (Exception ex)
@@ -468,6 +498,149 @@ public partial class MainPage : ContentPage
     private void Pause_Clicked(object? sender, EventArgs e) => SetPaused(_runner?.Paused != true);
 
     private void Warp_Clicked(object? sender, EventArgs e) => SetWarp(_runner?.Warp != true);
+
+    private void Pal_Clicked(object? sender, EventArgs e) => ApplyVideoStandard(VideoStandard.Pal);
+    private void Ntsc_Clicked(object? sender, EventArgs e) => ApplyVideoStandard(VideoStandard.Ntsc);
+
+    private static string FormatMhz(double mhz) =>
+        mhz.ToString("0.######", CultureInfo.InvariantCulture);
+
+    private static bool TryParseMhz(string? text, out double mhz)
+    {
+        mhz = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        string normalized = text.Trim();
+        return (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out mhz)
+                || double.TryParse(normalized, NumberStyles.Float, CultureInfo.CurrentCulture, out mhz)
+                || double.TryParse(normalized.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out mhz))
+               && mhz > 0.0 && !double.IsNaN(mhz) && !double.IsInfinity(mhz);
+    }
+
+    private void SyncClockControls()
+    {
+        _suppressClockUiEvents = true;
+        try
+        {
+            VideoStandardPicker.SelectedIndex = _videoStandard == VideoStandard.Ntsc ? 1 : 0;
+            CustomFrequencyCheck.IsChecked = _useCustomFrequency;
+            FrequencyMhzEntry.IsReadOnly = !_useCustomFrequency;
+            FrequencyMhzEntry.Opacity = _useCustomFrequency ? 1.0 : 0.72;
+            double shownMhz = _useCustomFrequency ? _customFrequencyMhz : CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+            if (!FrequencyMhzEntry.IsFocused || !_useCustomFrequency)
+                FrequencyMhzEntry.Text = FormatMhz(shownMhz);
+            ScaleModePicker.SelectedIndex = _clockScalingMode == ClockScalingMode.WholeMachine ? 1 : 0;
+            ScaleModePicker.IsEnabled = _useCustomFrequency;
+            if (_session is not null)
+                UpdateMenuGestures();
+        }
+        finally
+        {
+            _suppressClockUiEvents = false;
+        }
+    }
+
+    private void ApplyVideoStandard(VideoStandard standard)
+    {
+        _videoStandard = standard;
+        if (!_useCustomFrequency)
+            _customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(standard);
+        if (_runner is not null && _session is not null)
+        {
+            var session = _session;
+            _runner.Invoke(() => session.VideoStandard = standard);
+        }
+        SyncClockControls();
+        UpdateStatus();
+    }
+
+    private void VideoStandardPicker_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if (_suppressClockUiEvents) return;
+        ApplyVideoStandard(VideoStandardPicker.SelectedIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal);
+    }
+
+    private void CustomFrequencyCheck_CheckedChanged(object? sender, CheckedChangedEventArgs e)
+    {
+        if (_suppressClockUiEvents) return;
+        _useCustomFrequency = e.Value;
+        if (!_useCustomFrequency)
+            _customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+        if (_runner is not null && _session is not null)
+        {
+            var session = _session;
+            double mhz = _customFrequencyMhz;
+            bool useCustom = _useCustomFrequency;
+            _runner.Invoke(() =>
+            {
+                if (useCustom)
+                    session.CustomFrequencyMhz = mhz;
+                session.UseCustomFrequency = useCustom;
+            });
+        }
+        SyncClockControls();
+        UpdateStatus();
+    }
+
+    private void FrequencyMhzEntry_TextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (_suppressClockUiEvents || !_useCustomFrequency) return;
+        if (TryParseMhz(e.NewTextValue, out double mhz))
+        {
+            _customFrequencyMhz = mhz;
+            if (_runner is not null && _session is not null)
+            {
+                var session = _session;
+                _runner.Invoke(() => session.CustomFrequencyMhz = mhz);
+            }
+            UpdateStatus();
+        }
+    }
+
+    private void FrequencyMhzEntry_Completed(object? sender, EventArgs e)
+    {
+        CommitFrequencyEntry();
+        FrequencyMhzEntry.Unfocus();
+    }
+
+    private void FrequencyMhzEntry_Unfocused(object? sender, FocusEventArgs e) => CommitFrequencyEntry();
+
+    private void CommitFrequencyEntry()
+    {
+        if (_suppressClockUiEvents) return;
+        if (_useCustomFrequency && TryParseMhz(FrequencyMhzEntry.Text, out double mhz))
+            _customFrequencyMhz = mhz;
+        if (_runner is not null && _session is not null && _useCustomFrequency)
+        {
+            var session = _session;
+            double target = _customFrequencyMhz;
+            _runner.Invoke(() => session.CustomFrequencyMhz = target);
+        }
+        _suppressClockUiEvents = true;
+        try
+        {
+            double shownMhz = _useCustomFrequency ? _customFrequencyMhz : CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+            FrequencyMhzEntry.Text = FormatMhz(shownMhz);
+        }
+        finally
+        {
+            _suppressClockUiEvents = false;
+        }
+        UpdateStatus();
+    }
+
+    private void ScaleModePicker_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if (_suppressClockUiEvents) return;
+        _clockScalingMode = ScaleModePicker.SelectedIndex == 1 ? ClockScalingMode.WholeMachine : ClockScalingMode.CpuOnly;
+        if (_runner is not null && _session is not null)
+        {
+            var session = _session;
+            var mode = _clockScalingMode;
+            _runner.Invoke(() => session.ClockScalingMode = mode);
+        }
+        UpdateStatus();
+    }
 
     private void Drive_Clicked(object? sender, EventArgs e)
     {

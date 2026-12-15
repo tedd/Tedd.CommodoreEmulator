@@ -1,3 +1,4 @@
+using System;
 using Tedd.Commodore.Emulator.Audio;
 using Tedd.Commodore.Emulator.Cpu;
 using Tedd.Commodore.Emulator.IO;
@@ -33,6 +34,7 @@ public sealed class C64 : CommodoreMachine
         Memory.Sid = Sid;
         Memory.Cia1 = Cia1;
         Memory.Cia2 = Cia2;
+        Memory.IoAccessed = OnIoAccessed;
         IecPort = Iec.Attach("C64");
 
         // CIA1: port A drives the keyboard rows (and reads joystick 2), port B reads the columns (and joystick 1).
@@ -55,6 +57,16 @@ public sealed class C64 : CommodoreMachine
         byte pa = Cia2.PortAOutput;
         Memory.VicBank = ~pa & 3;
         IecPort.Set(pullAtn: (pa & 0x08) != 0, pullClk: (pa & 0x10) != 0, pullData: (pa & 0x20) != 0);
+    }
+
+    private void OnIoAccessed()
+    {
+        if (!Cpu.InFastBurst)
+            return;
+        UpdateCia2PortA();
+        Cpu.Rdy = !Vic.Ba;
+        Cpu.Irq = Vic.Irq || Cia1.IrqLine || Memory.Expansion is { Irq: true };
+        Cpu.Nmi = Cia2.IrqLine || Keyboard.RestorePressed || Memory.Expansion is { Nmi: true };
     }
 
     /// <inheritdoc />
@@ -86,9 +98,39 @@ public sealed class C64 : CommodoreMachine
         Cpu.Rdy = !Vic.Ba;
         Cpu.Irq = Vic.Irq || Cia1.IrqLine || Memory.Expansion is { Irq: true };
         Cpu.Nmi = Cia2.IrqLine || Keyboard.RestorePressed || Memory.Expansion is { Nmi: true };
-        Cpu.Clock();
+        if (!IsCpuFrequencyScaled)
+        {
+            Cpu.Clock();
+        }
+        else
+        {
+            ClockScaledCpu();
+        }
         Audio.Clock();
         ClockPeripherals();
+    }
+
+    private void ClockScaledCpu()
+    {
+        double mult = SpeedMultiplier;
+        CpuCycleAccumulator += mult;
+        double maxCap = Math.Max(16.0, mult * 64.0);
+        if (CpuCycleAccumulator > maxCap)
+            CpuCycleAccumulator = maxCap;
+
+        long due = (long)CpuCycleAccumulator;
+        if (due <= 0)
+            return;
+
+        if (due == 1 || !Cpu.Rdy)
+        {
+            CpuCycleAccumulator -= 1.0;
+            Cpu.Clock();
+            return;
+        }
+
+        long ran = Cpu.RunCyclesAtLeast(due);
+        CpuCycleAccumulator -= ran > 0 ? ran : 1.0;
     }
 
     #region Peripherals and memory

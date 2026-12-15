@@ -32,6 +32,9 @@
                 <MenuItem x:Name="ResetMenu" Header="_Reset" Click="Reset_Click" InputGestureText="F11" />
                 <MenuItem x:Name="HardResetMenu" Header="_Hard Reset (power cycle)" Click="HardReset_Click" />
                 <Separator />
+                <MenuItem x:Name="PalMenu" Header="_PAL (0.985248 MHz, 50 Hz)" IsCheckable="True" IsChecked="True" Click="SelectPal_Click" />
+                <MenuItem x:Name="NtscMenu" Header="_NTSC (1.022727 MHz, 60 Hz)" IsCheckable="True" Click="SelectNtsc_Click" />
+                <Separator />
                 <MenuItem x:Name="PauseMenu" Header="_Pause / Freeze" IsCheckable="True" Click="Pause_Click" InputGestureText="Pause" />
                 <MenuItem x:Name="WarpMenu" Header="_Warp Speed" IsCheckable="True" Click="Warp_Click" InputGestureText="Alt+W" />
                 <Separator />
@@ -63,6 +66,31 @@
                 <MenuItem Header="_About" Click="About_Click" />
             </MenuItem>
         </Menu>
+        <Border DockPanel.Dock="Top" Background="#2B2B2B" BorderBrush="#3C3C3C" BorderThickness="0,0,0,1" Padding="8,4">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Video:" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="0,0,5,0" />
+                <ComboBox x:Name="VideoStandardBox" Width="68" VerticalAlignment="Center" SelectionChanged="VideoStandardBox_SelectionChanged"
+                          ToolTip="Video timing standard: PAL (0.985248 MHz, 50.125 Hz) or NTSC (1.022727 MHz, 59.826 Hz)">
+                    <ComboBoxItem Content="PAL" IsSelected="True" />
+                    <ComboBoxItem Content="NTSC" />
+                </ComboBox>
+                <CheckBox x:Name="CustomFrequencyCheck" Content="Custom" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="12,0,6,0"
+                          Checked="CustomFrequencyCheck_Changed" Unchecked="CustomFrequencyCheck_Changed"
+                          ToolTip="Enable to enter a custom frequency in MHz; disable to lock to the active PAL/NTSC default MHz" />
+                <TextBox x:Name="FrequencyMhzBox" Width="88" Text="0.985248" IsReadOnly="True"
+                         FontFamily="Consolas" TextAlignment="Right" VerticalContentAlignment="Center" Padding="4,1"
+                         Background="#1E1E1E" Foreground="#AAAAAA" BorderBrush="#4A4A4A"
+                         TextChanged="FrequencyMhzBox_TextChanged" KeyDown="FrequencyMhzBox_KeyDown" LostFocus="FrequencyMhzBox_LostFocus"
+                         ToolTip="Clock frequency in MHz (readonly unless Custom is checked; accepts double values like 0.1, 1.0, 1000, 10000)" />
+                <TextBlock Text="MHz" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="4,0,12,0" />
+                <TextBlock Text="Scale:" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="0,0,5,0" />
+                <ComboBox x:Name="ScaleModeBox" Width="118" IsEnabled="False" VerticalAlignment="Center" SelectionChanged="ScaleModeBox_SelectionChanged"
+                          ToolTip="CPU only keeps PAL/NTSC video refresh and SID audio at real-time speed; Whole machine scales all chips together">
+                    <ComboBoxItem Content="CPU only" IsSelected="True" />
+                    <ComboBoxItem Content="Whole machine" />
+                </ComboBox>
+            </StackPanel>
+        </Border>
         <StatusBar DockPanel.Dock="Bottom">
             <StatusBarItem>
                 <TextBlock x:Name="FpsText" Text="0.0 fps" MinWidth="70" />

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using Tedd.Commodore.Emulator.Machines;
 
 namespace Tedd.Commodore.Sdl;
 
@@ -17,6 +19,9 @@ internal sealed class Options
     public bool Autostart;
     public bool Warp;
     public bool NoDrive;
+    public VideoStandard VideoStandard = VideoStandard.Pal;
+    public double? CustomFrequencyMhz;
+    public ClockScalingMode ClockScalingMode = ClockScalingMode.CpuOnly;
     public int Scale = 3;
     public int JoyPort = 2;
     public int SampleRate = 44100;
@@ -35,6 +40,13 @@ internal sealed class Options
           --tape <file>       load a program from a .t64 tape image or a .prg file (injected into memory)
           --cart <file>       plug in a cartridge (.crt, or a raw 8K/16K .bin image)
           --autostart         run the attached disk (LOAD"*",8,1 + RUN) / tape program automatically
+          --pal               use PAL video standard and 0.985248 MHz default clock (default)
+          --ntsc              use NTSC video standard and 1.022727 MHz default clock
+          --video <pal|ntsc>  select PAL or NTSC video timing standard
+          --mhz <N>           custom clock frequency in MHz (positive double, e.g. 0.1, 1.0, 1000, 10000)
+          --scale-mode <cpu|machine>
+                              how --mhz scales timing: cpu (default, CPU only; PAL/NTSC video & audio stay real-time)
+                              or machine (whole machine scales together)
           --warp              start in warp mode (as fast as possible, no sound)
           --no-drive          do not attach a 1541 drive
           --scale <N>         initial window scale (default 3 = 1152x816)
@@ -81,6 +93,27 @@ internal sealed class Options
                 case "--tape": o.Tape = Next(); break;
                 case "--cart": o.Cartridge = Next(); break;
                 case "--autostart": o.Autostart = true; break;
+                case "--pal": o.VideoStandard = VideoStandard.Pal; break;
+                case "--ntsc": o.VideoStandard = VideoStandard.Ntsc; break;
+                case "--video":
+                    o.VideoStandard = Next().ToLowerInvariant() switch
+                    {
+                        "pal" => VideoStandard.Pal,
+                        "ntsc" => VideoStandard.Ntsc,
+                        var v => throw new ArgumentException($"--video expects pal or ntsc, got '{v}'"),
+                    };
+                    break;
+                case "--mhz":
+                    o.CustomFrequencyMhz = ParsePositiveDouble(a, Next());
+                    break;
+                case "--scale-mode":
+                    o.ClockScalingMode = Next().ToLowerInvariant() switch
+                    {
+                        "cpu" or "cpu-only" or "cpuonly" => ClockScalingMode.CpuOnly,
+                        "machine" or "whole" or "whole-machine" or "wholemachine" => ClockScalingMode.WholeMachine,
+                        var m => throw new ArgumentException($"--scale-mode expects cpu or machine, got '{m}'"),
+                    };
+                    break;
                 case "--warp": o.Warp = true; break;
                 case "--no-drive": o.NoDrive = true; break;
                 case "--scale": o.Scale = ParseInt(a, Next(), 1, 16); break;
@@ -106,5 +139,15 @@ internal sealed class Options
         if (!int.TryParse(value, out int n) || n < min || n > max)
             throw new ArgumentException($"{option} expects a number between {min} and {max}, got '{value}'");
         return n;
+    }
+
+    private static double ParsePositiveDouble(string option, string value)
+    {
+        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
+            || !(d > 0.0) || double.IsNaN(d) || double.IsInfinity(d))
+        {
+            throw new ArgumentException($"{option} expects a finite positive number in MHz, got '{value}'");
+        }
+        return d;
     }
 }

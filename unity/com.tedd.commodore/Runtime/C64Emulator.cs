@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Hosting;
 using UnityEngine;
 
@@ -58,6 +59,16 @@ namespace Tedd.Commodore.Unity
         [Tooltip("Act on bound system commands (F11 reset, Pause key pauses, ...) in addition to raising Command.")]
         public bool handleSystemCommands = true;
 
+        [Header("Timing & Speed")]
+        [Tooltip("Video timing standard: PAL (0.985248 MHz, 50.125 Hz) or NTSC (1.022727 MHz, 59.826 Hz).")]
+        public VideoStandard videoStandard = VideoStandard.Pal;
+        [Tooltip("Override the PAL/NTSC default MHz with customFrequencyMhz.")]
+        public bool useCustomFrequency = false;
+        [Tooltip("Custom clock frequency in MHz when useCustomFrequency is enabled (e.g. 0.1, 1.0, 1000, 10000).")]
+        public double customFrequencyMhz = CommodoreMachine.PalClockFrequencyMhz;
+        [Tooltip("CpuOnly keeps video/audio at real-time PAL/NTSC while scaling CPU throughput; WholeMachine scales all chips together.")]
+        public ClockScalingMode clockScalingMode = ClockScalingMode.CpuOnly;
+
         [Header("Media")]
         [Tooltip("Optional .d64/.t64/.prg/.crt to attach at start (rename the file to *.bytes to import it as a TextAsset).")]
         public TextAsset startupMedia;
@@ -94,6 +105,78 @@ namespace Tedd.Commodore.Unity
             set { if (Bridge != null) Bridge.Warp = value; }
         }
 
+        /// <summary>Active video timing standard (PAL or NTSC).</summary>
+        public VideoStandard VideoStandard
+        {
+            get => Bridge != null ? Bridge.VideoStandard : videoStandard;
+            set
+            {
+                videoStandard = value;
+                if (Bridge != null)
+                {
+                    Bridge.VideoStandard = value;
+                    if (!useCustomFrequency)
+                        customFrequencyMhz = Bridge.DefaultFrequencyMhz;
+                }
+                else if (!useCustomFrequency)
+                {
+                    customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(value);
+                }
+            }
+        }
+
+        /// <summary>Default clock frequency in MHz for the active video standard.</summary>
+        public double DefaultFrequencyMhz =>
+            Bridge != null ? Bridge.DefaultFrequencyMhz : CommodoreMachine.GetDefaultFrequencyMhz(videoStandard);
+
+        /// <summary>False locks FrequencyMhz to DefaultFrequencyMhz; true uses CustomFrequencyMhz.</summary>
+        public bool UseCustomFrequency
+        {
+            get => Bridge != null ? Bridge.UseCustomFrequency : useCustomFrequency;
+            set
+            {
+                useCustomFrequency = value;
+                if (Bridge != null)
+                {
+                    Bridge.UseCustomFrequency = value;
+                    if (!value)
+                        customFrequencyMhz = Bridge.DefaultFrequencyMhz;
+                }
+                else if (!value)
+                {
+                    customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(videoStandard);
+                }
+            }
+        }
+
+        /// <summary>Custom clock frequency in MHz (finite positive double).</summary>
+        public double CustomFrequencyMhz
+        {
+            get => Bridge != null ? Bridge.CustomFrequencyMhz : customFrequencyMhz;
+            set
+            {
+                customFrequencyMhz = value;
+                if (Bridge != null)
+                    Bridge.CustomFrequencyMhz = value;
+            }
+        }
+
+        /// <summary>Effective clock frequency in MHz.</summary>
+        public double FrequencyMhz =>
+            Bridge != null ? Bridge.FrequencyMhz : (useCustomFrequency ? customFrequencyMhz : DefaultFrequencyMhz);
+
+        /// <summary>Controls whether custom MHz scales only the active CPU or the whole machine.</summary>
+        public ClockScalingMode ClockScalingMode
+        {
+            get => Bridge != null ? Bridge.ClockScalingMode : clockScalingMode;
+            set
+            {
+                clockScalingMode = value;
+                if (Bridge != null)
+                    Bridge.ClockScalingMode = value;
+            }
+        }
+
         /// <summary>The text on the C64 screen (25 lines).</summary>
         public string ScreenText => Bridge != null ? Bridge.ScreenText : "";
 
@@ -115,20 +198,9 @@ namespace Tedd.Commodore.Unity
                 return;
             }
             Bridge.Command += OnCommand;
+            SyncClockSettingsToBridge();
 
-            Texture = new Texture2D(Bridge.FrameWidth, Bridge.FrameHeight, TextureFormat.RGBA32, false)
-            {
-                name = "C64 frame",
-                filterMode = FilterMode.Point,
-                wrapMode = TextureWrapMode.Clamp,
-            };
-            _rgba = new byte[Bridge.FrameWidth * Bridge.FrameHeight * 4];
-            if (targetRenderer != null)
-                targetRenderer.material.mainTexture = Texture;
-#if TEDD_COMMODORE_UGUI
-            if (targetImage != null)
-                targetImage.texture = Texture;
-#endif
+            EnsureTextureSize(Bridge.FrameWidth, Bridge.FrameHeight);
             BuildKeyTable();
 
             if (startupMedia != null)
@@ -172,15 +244,54 @@ namespace Tedd.Commodore.Unity
         {
             if (Bridge == null)
                 return;
+            SyncClockSettingsToBridge();
             if (captureKeyboard)
                 PollKeyboard();
             double dt = useUnscaledTime ? Time.unscaledDeltaTime : Time.deltaTime;
             if (Bridge.Update(dt))
             {
+                EnsureTextureSize(Bridge.FrameWidth, Bridge.FrameHeight);
                 Bridge.CopyFrameRgba(_rgba, flipVertically);
                 Texture.LoadRawTextureData(_rgba);
                 Texture.Apply(false, false);
             }
+        }
+
+        private void SyncClockSettingsToBridge()
+        {
+            if (Bridge.VideoStandard != videoStandard)
+                Bridge.VideoStandard = videoStandard;
+            if (Bridge.ClockScalingMode != clockScalingMode)
+                Bridge.ClockScalingMode = clockScalingMode;
+            if (useCustomFrequency && customFrequencyMhz > 0.0 && !double.IsNaN(customFrequencyMhz) && !double.IsInfinity(customFrequencyMhz))
+                Bridge.CustomFrequencyMhz = customFrequencyMhz;
+            if (Bridge.UseCustomFrequency != useCustomFrequency)
+                Bridge.UseCustomFrequency = useCustomFrequency;
+            if (!useCustomFrequency)
+                customFrequencyMhz = Bridge.DefaultFrequencyMhz;
+        }
+
+        private void EnsureTextureSize(int width, int height)
+        {
+            if (Texture != null && Texture.width == width && Texture.height == height)
+                return;
+            if (Texture != null)
+                Destroy(Texture);
+            Texture = new Texture2D(width, height, TextureFormat.RGBA32, false)
+            {
+                name = "C64 frame",
+                filterMode = FilterMode.Point,
+                wrapMode = TextureWrapMode.Clamp,
+            };
+            int byteCount = width * height * 4;
+            if (_rgba == null || _rgba.Length != byteCount)
+                _rgba = new byte[byteCount];
+            if (targetRenderer != null)
+                targetRenderer.material.mainTexture = Texture;
+#if TEDD_COMMODORE_UGUI
+            if (targetImage != null)
+                targetImage.texture = Texture;
+#endif
         }
 
         // Runs on the audio thread. C64Bridge.ReadAudio is designed for exactly this callback.

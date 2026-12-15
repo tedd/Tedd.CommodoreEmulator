@@ -12,8 +12,9 @@ Live demo and downloads: https://tedd.no/Tedd.CommodoreEmulator/ (GitHub Pages, 
 
 | Part | Model |
 |---|---|
-| CPU | Cycle-stepped NMOS 6502/6510: every clock is one bus cycle including dummy reads/writes, all 256 opcodes (documented and undocumented), NMOS decimal mode, RDY stalling, interrupt polling quirks (SEI/CLI/branch delays, NMI hijack), SO pin. Verified against all 2.56 million SingleStepTests/65x02 cycle-trace vectors and Klaus Dormann's functional test. |
-| VIC-II | PAL 6569, per cycle: bad lines, all graphics modes, sprites with DMA timing and collisions, border unit, raster/collision/light-pen interrupts, register read-back rules. |
+| CPU | Cycle-stepped NMOS 6502/6510: every clock is one bus cycle including dummy reads/writes, all 256 opcodes (documented and undocumented), NMOS decimal mode, RDY stalling, interrupt polling quirks (SEI/CLI/branch delays, NMI hijack), SO pin, plus register-resident paged burst execution (`RunCycles` / `RunCyclesAtLeast`) for selective CPU overclocking into the GHz range. Verified against all 2.56 million SingleStepTests/65x02 cycle-trace vectors and Klaus Dormann's functional test. |
+| VIC-II | PAL 6569 (0.985248 MHz, 63 x 312, 50.125 Hz) and NTSC 6567R8 (1.022727 MHz, 65 x 263, 59.826 Hz), per cycle: bad lines, all graphics modes, sprites with DMA timing and collisions, border unit, raster/collision/light-pen interrupts, register read-back rules. |
+| Clock & Speed | Selectable PAL (`0.985248` MHz) or NTSC (`1.022727` MHz) video timing presets with a readonly default MHz readout and an optional custom `double` MHz override (from underclocking like `0.1` MHz up to multi-GHz / `10000`+ MHz turbo), operating in either `CpuOnly` mode (real-time PAL/NTSC video and SID audio) or `WholeMachine` lockstep mode. |
 | CIA | Two 6526 with the Lorenz delay-pipeline timer model, TOD, serial register, old/new IRQ timing. |
 | SID | 6581 following reSID: oscillators, ADSR with the rate-counter bugs, two-integrator filter, resampled output. |
 | Memory | PLA with every LORAM/HIRAM/CHAREN/EXROM/GAME configuration incl. Ultimax, 6510 port, color RAM, open-bus reads. |
@@ -121,7 +122,7 @@ Rendering tests write PNG frames to `TestResults/` next to the test assembly.
   machine selector, C128 ROM slots, a menu that boots the shipped CP/M disks, the 40/80 key, drag-and-drop media,
   touch joystick, built-in tech demo.
 * **SDL2** (`src/Tedd.Commodore.Sdl`): `Tedd.Commodore.Sdl --roms <dir> --disk game.d64 --autostart`, `--machine c128 --80`
-  for a C128 on its 80 column screen, game controller support.
+  for a C128 on its 80 column screen, `--pal` / `--ntsc` and `--mhz <double> --scale-mode <cpu|machine>` for selective speed, game controller support.
 * **Unity** (`unity/com.tedd.commodore`): UPM package with a `C64Emulator` MonoBehaviour that renders to a texture and
   plays audio through `OnAudioFilterRead`; build the DLLs with `tools/build-unity-package.ps1`.
 * **Your own program** (`src/Tedd.Commodore.Embedding`, NuGet package `Tedd.Commodore.Embedding`): `EmbeddedEmulator` runs a

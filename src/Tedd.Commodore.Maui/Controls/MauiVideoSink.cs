@@ -25,17 +25,40 @@ public sealed class MauiVideoSink : IVideoSink, IDisposable
 
     /// <summary>1 while the UI thread wants a frame; see <see cref="RequestFrame"/>.</summary>
     private int _frameWanted = 1;
+    private readonly object _lock = new();
+    private int _pendingWidth;
+    private int _pendingHeight;
+    private bool _disposed;
 
     public MauiVideoSink()
     {
-        Bitmap = new WriteableBitmap(VicII.VisibleArea.Width, VicII.VisibleArea.Height);
+        _pendingWidth = VicII.VisibleArea.Width;
+        _pendingHeight = VicII.VisibleArea.Height;
+        Bitmap = new WriteableBitmap(_pendingWidth, _pendingHeight);
     }
 
     /// <summary>The pixels, to be handed to a <see cref="WriteableBitmapView"/>'s Source.</summary>
-    public WriteableBitmap Bitmap { get; }
+    public WriteableBitmap Bitmap { get; private set; }
 
     public int Width => Bitmap.Width;
     public int Height => Bitmap.Height;
+
+    /// <summary>True when incoming frames have a different size (e.g. PAL 384x272 vs NTSC 384x235).</summary>
+    public bool SizeChanged => _pendingWidth != Width || _pendingHeight != Height;
+
+    /// <summary>Recreates <see cref="Bitmap"/> at the pending frame dimensions. Call from the UI thread.</summary>
+    public WriteableBitmap RecreateBitmap()
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var previous = Bitmap;
+            Bitmap = new WriteableBitmap(_pendingWidth, _pendingHeight);
+            previous.Dispose();
+            Volatile.Write(ref _frameWanted, 1);
+            return Bitmap;
+        }
+    }
 
     /// <summary>Frames received so far.</summary>
     public long FramesPresented { get; private set; }
@@ -60,39 +83,55 @@ public sealed class MauiVideoSink : IVideoSink, IDisposable
     public void PresentFrame(in VideoFrame frame)
     {
         FramesPresented++;
+        _pendingWidth = frame.Width;
+        _pendingHeight = frame.Height;
         if (frame.Width != Width || frame.Height != Height) return;
         if (Interlocked.Exchange(ref _frameWanted, 0) == 0) return;
-        // Non-blocking: a tick is dropped only while the GPU still holds every back buffer.
-        if (!Bitmap.TryBeginWrite(out var write)) return;
-        try
+        lock (_lock)
         {
-            var destination = write.Pixels;
-            int destinationStride = Bitmap.Stride / sizeof(uint);
-            for (int y = 0; y < Height; y++)
+            if (_disposed || frame.Width != Width || frame.Height != Height) return;
+            // Non-blocking: a tick is dropped only while the GPU still holds every back buffer.
+            if (!Bitmap.TryBeginWrite(out var write)) return;
+            try
             {
-                var source = frame.Pixels.AsSpan((frame.VisibleY + y) * frame.FullWidth + frame.VisibleX, Width);
-                var row = destination.Slice(y * destinationStride, Width);
-                if (NativeMatchesFrame)
+                var destination = write.Pixels;
+                int destinationStride = Bitmap.Stride / sizeof(uint);
+                int width = Width;
+                int height = Height;
+                for (int y = 0; y < height; y++)
                 {
-                    source.CopyTo(row);
-                }
-                else
-                {
-                    for (int x = 0; x < Width; x++)
+                    var source = frame.Pixels.AsSpan((frame.VisibleY + y) * frame.FullWidth + frame.VisibleX, width);
+                    var row = destination.Slice(y * destinationStride, width);
+                    if (NativeMatchesFrame)
                     {
-                        uint p = source[x];
-                        row[x] = WriteableBitmap.FromRgba((byte)(p >> 16), (byte)(p >> 8), (byte)p, 0xFF);
+                        source.CopyTo(row);
+                    }
+                    else
+                    {
+                        for (int x = 0; x < width; x++)
+                        {
+                            uint p = source[x];
+                            row[x] = WriteableBitmap.FromRgba((byte)(p >> 16), (byte)(p >> 8), (byte)p, 0xFF);
+                        }
                     }
                 }
             }
-        }
-        finally
-        {
-            // Publishes the buffer as the newest frame and asks the view for one coalesced redraw.
-            write.Dispose();
-            FramesPublished++;
+            finally
+            {
+                // Publishes the buffer as the newest frame and asks the view for one coalesced redraw.
+                write.Dispose();
+                FramesPublished++;
+            }
         }
     }
 
-    public void Dispose() => Bitmap.Dispose();
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Bitmap.Dispose();
+        }
+    }
 }

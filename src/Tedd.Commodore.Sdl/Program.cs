@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using Tedd.Commodore.Emulator.C128;
 using Tedd.Commodore.Emulator.C64;
@@ -105,6 +106,17 @@ internal static class Program
             var session = roms128 is not null
                 ? new EmulatorSession(roms128, sampleRate, attachDrive: !options.NoDrive, bindings, columns80: options.Columns80)
                 : new EmulatorSession(roms!, sampleRate, attachDrive: !options.NoDrive, bindings);
+            session.VideoStandard = options.VideoStandard;
+            session.ClockScalingMode = options.ClockScalingMode;
+            if (options.CustomFrequencyMhz is { } customMhz)
+            {
+                session.CustomFrequencyMhz = customMhz;
+                session.UseCustomFrequency = true;
+            }
+            Console.WriteLine($"Timing: {(session.VideoStandard == VideoStandard.Ntsc ? "NTSC" : "PAL")}, " +
+                              $"{session.FrequencyMhz.ToString("0.######", CultureInfo.InvariantCulture)} MHz" +
+                              (session.UseCustomFrequency ? $" (custom, {(session.ClockScalingMode == ClockScalingMode.WholeMachine ? "whole machine" : "CPU only")})" : " (default)"));
+
             var video = new SdlVideoSink();
             session.Video = video;
             if (audio is not null)

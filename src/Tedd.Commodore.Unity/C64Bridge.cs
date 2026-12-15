@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using Tedd.Commodore.Embedding;
 using Tedd.Commodore.Emulator.C128;
 using Tedd.Commodore.Emulator.C64;
@@ -86,10 +87,63 @@ public sealed class C64Bridge
     /// Width of the picture produced by the copy methods: 384 for the VIC-II, 768 when a C128 shows its VDC screen.
     /// It can change between frames on a C128 (40/80 key), so size textures from it after <see cref="Update"/>.
     /// </summary>
-    public int FrameWidth => TryGetFrame(out var frame) ? frame.Width : VicII.VisibleArea.Width;
+    public int FrameWidth => TryGetFrame(out var frame) ? frame.Width : Session.CurrentFrame.Width;
 
-    /// <summary>Height of the picture produced by the copy methods (272).</summary>
-    public int FrameHeight => TryGetFrame(out var frame) ? frame.Height : VicII.VisibleArea.Height;
+    /// <summary>Height of the picture produced by the copy methods (272 PAL / VDC, 235 NTSC).</summary>
+    public int FrameHeight => TryGetFrame(out var frame) ? frame.Height : Session.CurrentFrame.Height;
+
+    /// <summary>Active video timing standard (PAL 0.985248 MHz or NTSC 1.022727 MHz).</summary>
+    public VideoStandard VideoStandard
+    {
+        get => Session.VideoStandard;
+        set
+        {
+            Session.VideoStandard = value;
+            _accumulator = 0;
+        }
+    }
+
+    /// <summary>Default clock frequency in MHz for the active <see cref="VideoStandard"/>.</summary>
+    public double DefaultFrequencyMhz => Session.DefaultFrequencyMhz;
+
+    /// <summary>False locks <see cref="FrequencyMhz"/> to <see cref="DefaultFrequencyMhz"/>; true uses <see cref="CustomFrequencyMhz"/>.</summary>
+    public bool UseCustomFrequency
+    {
+        get => Session.UseCustomFrequency;
+        set
+        {
+            Session.UseCustomFrequency = value;
+            _accumulator = 0;
+        }
+    }
+
+    /// <summary>Custom clock frequency in MHz (finite positive double).</summary>
+    public double CustomFrequencyMhz
+    {
+        get => Session.CustomFrequencyMhz;
+        set
+        {
+            Session.CustomFrequencyMhz = value;
+            _accumulator = 0;
+        }
+    }
+
+    /// <summary>Effective clock frequency in MHz.</summary>
+    public double FrequencyMhz => Session.FrequencyMhz;
+
+    /// <summary>Controls whether custom MHz scales only the active CPU or the whole machine.</summary>
+    public ClockScalingMode ClockScalingMode
+    {
+        get => Session.ClockScalingMode;
+        set
+        {
+            Session.ClockScalingMode = value;
+            _accumulator = 0;
+        }
+    }
+
+    /// <summary>Target host frame rate in Hz for the active video standard and scaling mode.</summary>
+    public double TargetFrameRate => Session.TargetFrameRate;
 
     /// <summary>Which picture a C128 shows (ignored on a C64).</summary>
     public DisplayOutput Display
@@ -204,14 +258,24 @@ public sealed class C64Bridge
         }
         else
         {
+            double targetFps = Session.TargetFrameRate;
+            double frameSeconds = targetFps > 0 ? 1.0 / targetFps : FrameSeconds;
+            bool wholeTurbo = Session.ClockScalingMode == ClockScalingMode.WholeMachine && Session.SpeedMultiplier > 1.0;
+            if (wholeTurbo)
+                cap = (int)Math.Min(10_000.0, Math.Ceiling(_maxFramesPerUpdate * Session.SpeedMultiplier));
+            long sliceStart = wholeTurbo ? Stopwatch.GetTimestamp() : 0;
+            long sliceBudgetTicks = wholeTurbo ? (long)(Stopwatch.Frequency * 0.012) : 0;
+
             _accumulator += deltaSeconds;
-            while (_accumulator >= FrameSeconds && frames < cap)
+            while (_accumulator >= frameSeconds && frames < cap)
             {
                 RunOne();
-                _accumulator -= FrameSeconds;
+                _accumulator -= frameSeconds;
                 frames++;
+                if (wholeTurbo && Stopwatch.GetTimestamp() - sliceStart >= sliceBudgetTicks)
+                    break;
             }
-            if (_accumulator >= FrameSeconds)
+            if (_accumulator >= frameSeconds)
                 _accumulator = 0; // still behind after the cap: drop the backlog rather than spiral
         }
         return frames > 0;
@@ -280,7 +344,17 @@ public sealed class C64Bridge
         return !frame.IsEmpty;
     }
 
-    private RawFrame FrameToCopy() => TryGetFrame(out var frame) ? frame : BlankFrame.Value;
+    private RawFrame FrameToCopy()
+    {
+        if (TryGetFrame(out var frame))
+            return frame;
+        var current = Session.CurrentFrame;
+        if (current.Width == VicII.VisibleArea.Width && current.Height == VicII.VisibleArea.Height)
+            return BlankFrame.Value;
+        var pixels = new uint[current.Width * current.Height];
+        Array.Fill(pixels, VicII.Palette[0]);
+        return new RawFrame(new VideoFrame(pixels, 0, current.Source, current.Width, current.Height, 0, 0, current.Width, current.Height));
+    }
 
     #endregion
 

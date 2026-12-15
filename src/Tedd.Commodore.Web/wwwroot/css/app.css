@@ -124,6 +124,23 @@ table.keys th { color: var(--muted); font-weight: 600; }
 textarea, select, input[type=file] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 textarea { width: 100%; padding: 0.5rem; font-family: var(--mono); resize: vertical; }
 select { padding: 0.15rem 0.3rem; }
+.mhz-input {
+    width: 6.8rem;
+    padding: 0.15rem 0.4rem;
+    font-family: var(--mono);
+    font-size: 0.88rem;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    text-align: right;
+}
+.mhz-input[readonly] {
+    color: var(--muted);
+    background: var(--bg-2);
+    cursor: default;
+}
+.emu-machine .sep { color: var(--line); }
 
 /* ---------- emulator */
 

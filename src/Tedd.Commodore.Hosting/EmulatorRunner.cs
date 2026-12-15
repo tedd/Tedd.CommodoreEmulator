@@ -97,7 +97,7 @@ public sealed class EmulatorRunner : IDisposable
     {
         var clock = Stopwatch.StartNew();
         double nextFrame = 0;
-        const double frameSeconds = 1.0 / CommodoreMachine.FrameRate;
+        double lastFrameSeconds = 1.0 / CommodoreMachine.FrameRate;
         int fpsFrames = 0;
         double fpsStart = 0;
 
@@ -116,9 +116,13 @@ public sealed class EmulatorRunner : IDisposable
                 }
             }
 
+            double targetFps;
+            bool warp;
             lock (_sync)
             {
                 Session.RunFrame();
+                targetFps = Session.TargetFrameRate;
+                warp = Session.Warp;
             }
 
             fpsFrames++;
@@ -130,19 +134,40 @@ public sealed class EmulatorRunner : IDisposable
                 fpsStart = now;
             }
 
-            if (Session.Warp)
+            if (warp || !(targetFps > 0) || targetFps >= 10_000.0)
             {
                 nextFrame = now;
                 continue;
             }
 
+            double frameSeconds = 1.0 / targetFps;
+            if (Math.Abs(frameSeconds - lastFrameSeconds) > 1e-9)
+            {
+                lastFrameSeconds = frameSeconds;
+                nextFrame = now;
+            }
+
             nextFrame += frameSeconds;
             double ahead = nextFrame - clock.Elapsed.TotalSeconds;
             if (ahead > 0.002)
-                Thread.Sleep((int)((ahead - 0.001) * 1000));
-            while (clock.Elapsed.TotalSeconds < nextFrame)
+            {
+                while (_running && !_paused && !Session.Warp)
+                {
+                    double rem = nextFrame - clock.Elapsed.TotalSeconds;
+                    if (rem <= 0.002)
+                        break;
+                    double currentTarget = Session.TargetFrameRate;
+                    if (currentTarget > 0 && Math.Abs(1.0 / currentTarget - frameSeconds) > 1e-9)
+                    {
+                        nextFrame = clock.Elapsed.TotalSeconds;
+                        break;
+                    }
+                    Thread.Sleep((int)Math.Min(50.0, (rem - 0.001) * 1000.0));
+                }
+            }
+            while (_running && !_paused && !Session.Warp && clock.Elapsed.TotalSeconds < nextFrame)
                 Thread.SpinWait(50);
-            if (clock.Elapsed.TotalSeconds - nextFrame > 0.25)
+            if (clock.Elapsed.TotalSeconds - nextFrame > Math.Max(0.25, frameSeconds * 2.0))
                 nextFrame = clock.Elapsed.TotalSeconds;
         }
     }

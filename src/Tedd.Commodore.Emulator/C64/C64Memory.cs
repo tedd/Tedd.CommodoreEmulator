@@ -11,7 +11,7 @@ namespace Tedd.Commodore.Emulator.C64;
 /// The C64 address space as seen by the CPU (PLA, 6510 I/O port, I/O chips, color RAM, expansion port) and by the
 /// VIC-II (16K banks with the character ROM shadow). See docs/ARCHITECTURE.md, "C64 memory map" and "Expansion port".
 /// </summary>
-public sealed class C64Memory : IBus, IVicMemory
+public sealed class C64Memory : IPagedBus, IVicMemory
 {
     // Region mapping (recomputed whenever the 6510 port or the cartridge lines change)
     private enum Map : byte { Ram, Open, RomL, RomH, Basic, Char, Io, Kernal }
@@ -22,6 +22,12 @@ public sealed class C64Memory : IBus, IVicMemory
     private readonly byte[] _basic;
     private readonly byte[] _kernal;
     private readonly byte[] _char;
+
+    // 256-page biased lookup tables for direct O(1) memory access without region switches or offset masking
+    private readonly byte[]?[] _rd = new byte[256][];
+    private readonly int[] _rdBias = new int[256];
+    private readonly byte[]?[] _wr = new byte[256][];
+    private readonly int[] _wrBias = new int[256];
 
     private ExpansionDevice? _expansion;
     private readonly Action _expansionChanged;
@@ -47,6 +53,18 @@ public sealed class C64Memory : IBus, IVicMemory
 
     /// <summary>VIC bank (0..3) selected through CIA2 port A (inverted bits 0-1). Bank 0 = $0000-$3FFF.</summary>
     public int VicBank;
+
+    /// <summary>Optional hook invoked after non-peek hardware I/O chip reads or writes.</summary>
+    internal Action? IoAccessed;
+
+    byte[]?[] IPagedBus.ReadPages => _rd;
+    int[] IPagedBus.ReadBiases => _rdBias;
+    byte[]?[] IPagedBus.WritePages => _wr;
+    int[] IPagedBus.WriteBiases => _wrBias;
+    byte[] IPagedBus.ZeroPageRam => Ram;
+    int IPagedBus.ZeroPageOffset => 0;
+    byte IPagedBus.LastBusValue { get => LastBusValue; set => LastBusValue = value; }
+    Action? IPagedBus.IoAccessed { get => IoAccessed; set => IoAccessed = value; }
 
     // Chips (attached by the machine after construction)
     public VicII? Vic;
@@ -154,6 +172,7 @@ public sealed class C64Memory : IBus, IVicMemory
             _mapA000 = Map.Open;
             _mapD000 = Map.Io;
             _mapE000 = romH;
+            RebuildPageTables();
             return;
         }
 
@@ -173,133 +192,238 @@ public sealed class C64Memory : IBus, IVicMemory
             _mapD000 = charen ? Map.Io : Map.Char;
         // $E000
         _mapE000 = hiram ? Map.Kernal : Map.Ram;
+        RebuildPageTables();
+    }
+
+    private void RebuildPageTables()
+    {
+        // Page 0 has the 6510 port at $0000/$0001, so it uses ReadSpecial/WriteSpecial (with fast ZP RAM path for >= 2).
+        _rd[0] = null;
+        _rdBias[0] = 0;
+        _wr[0] = null;
+        _wrBias[0] = 0;
+
+        // $0100-$0FFF is always internal RAM (including in Ultimax mode).
+        SetReadRange(0x01, 0x0F, Ram, 0x0100);
+        SetWriteRange(0x01, 0x0F, Ram, 0x0100);
+
+        // $1000-$7FFF: internal RAM, or open bus in Ultimax mode.
+        if (_ultimax)
+        {
+            SetReadRange(0x10, 0x70, null, 0);
+            SetWriteRange(0x10, 0x70, null, 0);
+        }
+        else
+        {
+            SetReadRange(0x10, 0x70, Ram, 0x1000);
+            SetWriteRange(0x10, 0x70, Ram, 0x1000);
+        }
+
+        // $8000-$9FFF: RAM under ROML is always written (even in Ultimax mode).
+        switch (_map8000)
+        {
+            case Map.Ram: SetReadRange(0x80, 0x20, Ram, 0x8000); break;
+            case Map.RomL: SetReadRange(0x80, 0x20, _romL, _romLOffset); break;
+            default: SetReadRange(0x80, 0x20, null, 0); break;
+        }
+        SetWriteRange(0x80, 0x20, Ram, 0x8000);
+
+        // $A000-$BFFF
+        switch (_mapA000)
+        {
+            case Map.Basic: SetReadRange(0xA0, 0x20, _basic, 0); break;
+            case Map.RomH: SetReadRange(0xA0, 0x20, _romH, _romHOffset); break;
+            case Map.Open: SetReadRange(0xA0, 0x20, null, 0); break;
+            default: SetReadRange(0xA0, 0x20, Ram, 0xA000); break;
+        }
+        if (_ultimax) SetWriteRange(0xA0, 0x20, null, 0);
+        else SetWriteRange(0xA0, 0x20, Ram, 0xA000);
+
+        // $C000-$CFFF
+        if (_ultimax)
+        {
+            SetReadRange(0xC0, 0x10, null, 0);
+            SetWriteRange(0xC0, 0x10, null, 0);
+        }
+        else
+        {
+            SetReadRange(0xC0, 0x10, Ram, 0xC000);
+            SetWriteRange(0xC0, 0x10, Ram, 0xC000);
+        }
+
+        // $D000-$DFFF
+        switch (_mapD000)
+        {
+            case Map.Io:
+                SetReadRange(0xD0, 0x10, null, 0);
+                SetWriteRange(0xD0, 0x10, null, 0);
+                break;
+            case Map.Char:
+                SetReadRange(0xD0, 0x10, _char, 0);
+                SetWriteRange(0xD0, 0x10, Ram, 0xD000);
+                break;
+            default:
+                SetReadRange(0xD0, 0x10, Ram, 0xD000);
+                SetWriteRange(0xD0, 0x10, Ram, 0xD000);
+                break;
+        }
+
+        // $E000-$FFFF
+        switch (_mapE000)
+        {
+            case Map.Kernal: SetReadRange(0xE0, 0x20, _kernal, 0); break;
+            case Map.RomH: SetReadRange(0xE0, 0x20, _romH, _romHOffset); break;
+            case Map.Open: SetReadRange(0xE0, 0x20, null, 0); break;
+            default: SetReadRange(0xE0, 0x20, Ram, 0xE000); break;
+        }
+        if (_ultimax) SetWriteRange(0xE0, 0x20, null, 0);
+        else SetWriteRange(0xE0, 0x20, Ram, 0xE000);
+    }
+
+    private void SetReadRange(int firstPage, int pageCount, byte[]? arr, int targetOffset)
+    {
+        if (arr is not null && (uint)targetOffset > (uint)(arr.Length - (pageCount << 8)))
+            throw new ArgumentOutOfRangeException(nameof(targetOffset));
+        int bias = arr is not null ? targetOffset - (firstPage << 8) : 0;
+        for (int i = 0; i < pageCount; i++)
+        {
+            _rd[firstPage + i] = arr;
+            _rdBias[firstPage + i] = bias;
+        }
+    }
+
+    private void SetWriteRange(int firstPage, int pageCount, byte[]? arr, int targetOffset)
+    {
+        if (arr is not null && (uint)targetOffset > (uint)(arr.Length - (pageCount << 8)))
+            throw new ArgumentOutOfRangeException(nameof(targetOffset));
+        int bias = arr is not null ? targetOffset - (firstPage << 8) : 0;
+        for (int i = 0; i < pageCount; i++)
+        {
+            _wr[firstPage + i] = arr;
+            _wrBias[firstPage + i] = bias;
+        }
     }
 
     #region CPU bus
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte Read(ushort address)
     {
-        byte v = ReadInternal(address, peek: false);
+        int page = address >> 8;
+        byte[]? arr = _rd[page];
+        byte v = arr is not null ? arr[_rdBias[page] + address] : ReadSpecialInternal(address, peek: false);
         LastBusValue = v;
         return v;
     }
 
     /// <summary>Reads without side effects (chip registers use Peek). For debuggers.</summary>
-    public byte Peek(ushort address) => ReadInternal(address, peek: true);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private byte ReadInternal(ushort address, bool peek)
+    public byte Peek(ushort address)
     {
-        switch (address >> 12)
+        int page = address >> 8;
+        byte[]? arr = _rd[page];
+        return arr is not null ? arr[_rdBias[page] + address] : ReadSpecialInternal(address, peek: true);
+    }
+
+    byte IPagedBus.ReadSpecial(ushort address)
+    {
+        byte v = ReadSpecialInternal(address, peek: false);
+        LastBusValue = v;
+        return v;
+    }
+
+    void IPagedBus.WriteSpecial(ushort address, byte value) => WriteSpecial(address, value);
+
+    private byte ReadSpecialInternal(ushort address, bool peek)
+    {
+        if ((address >> 8) == 0)
         {
-            case 0x0:
-                if (address == 0) return _portDdr;
-                if (address == 1) return PortLevels();
-                return Ram[address];
-            case 0x1: case 0x2: case 0x3: case 0x4: case 0x5: case 0x6: case 0x7:
-                return _ultimax ? LastBusValue : Ram[address];
-            case 0x8: case 0x9:
-                return _map8000 switch
-                {
-                    Map.Ram => Ram[address],
-                    Map.RomL => _romL![_romLOffset + (address & 0x1FFF)],
-                    _ => LastBusValue,
-                };
-            case 0xA: case 0xB:
-                return _mapA000 switch
-                {
-                    Map.Basic => _basic[address & 0x1FFF],
-                    Map.RomH => _romH![_romHOffset + (address & 0x1FFF)],
-                    Map.Open => LastBusValue,
-                    _ => Ram[address],
-                };
-            case 0xC:
-                return _ultimax ? LastBusValue : Ram[address];
-            case 0xD:
-                return _mapD000 switch
-                {
-                    Map.Io => ReadIo(address, peek),
-                    Map.Char => _char[address & 0x0FFF],
-                    _ => Ram[address],
-                };
-            default: // $E000-$FFFF
-                return _mapE000 switch
-                {
-                    Map.Kernal => _kernal[address & 0x1FFF],
-                    Map.RomH => _romH![_romHOffset + (address & 0x1FFF)],
-                    Map.Open => LastBusValue,
-                    _ => Ram[address],
-                };
+            if (address == 0) return _portDdr;
+            if (address == 1) return PortLevels();
+            return Ram[address];
         }
+        if ((address & 0xF000) == 0xD000 && _mapD000 == Map.Io)
+            return ReadIo(address, peek);
+        return LastBusValue;
     }
 
     private byte ReadIo(ushort address, bool peek)
     {
+        byte v;
         switch (address >> 8)
         {
             case 0xD0: case 0xD1: case 0xD2: case 0xD3:
-                return Vic is null ? LastBusValue : (peek ? Vic.Peek(address & 0x3F) : Vic.Read(address & 0x3F));
+                v = Vic is null ? LastBusValue : (peek ? Vic.Peek(address & 0x3F) : Vic.Read(address & 0x3F));
+                if (!peek) IoAccessed?.Invoke();
+                return v;
             case 0xD4: case 0xD5: case 0xD6: case 0xD7:
             {
                 int reg = address & 0x1F;
                 if (Sid is null) return LastBusValue;
                 if (reg < 0x19) return LastSidWrite; // write-only registers return the SID's internal bus latch
-                return peek ? Sid.Peek(reg) : Sid.Read(reg);
+                v = peek ? Sid.Peek(reg) : Sid.Read(reg);
+                if (!peek) IoAccessed?.Invoke();
+                return v;
             }
             case 0xD8: case 0xD9: case 0xDA: case 0xDB:
                 return (byte)((LastBusValue & 0xF0) | (ColorRam[address & 0x3FF] & 0x0F));
             case 0xDC:
-                return Cia1 is null ? LastBusValue : (peek ? Cia1.Peek(address & 0x0F) : Cia1.Read(address & 0x0F));
+                v = Cia1 is null ? LastBusValue : (peek ? Cia1.Peek(address & 0x0F) : Cia1.Read(address & 0x0F));
+                if (!peek) IoAccessed?.Invoke();
+                return v;
             case 0xDD:
-                return Cia2 is null ? LastBusValue : (peek ? Cia2.Peek(address & 0x0F) : Cia2.Read(address & 0x0F));
+                v = Cia2 is null ? LastBusValue : (peek ? Cia2.Peek(address & 0x0F) : Cia2.Read(address & 0x0F));
+                if (!peek) IoAccessed?.Invoke();
+                return v;
             default: // $DE00-$DFFF: I/O 1 and I/O 2 on the expansion port
                 if (_expansion is { } x)
-                    return (peek ? x.PeekIo(address) : x.ReadIo(address)) ?? LastBusValue;
+                {
+                    v = (peek ? x.PeekIo(address) : x.ReadIo(address)) ?? LastBusValue;
+                    if (!peek) IoAccessed?.Invoke();
+                    return v;
+                }
                 return LastBusValue;
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(ushort address, byte value)
     {
         LastBusValue = value;
-        switch (address >> 12)
+        int page = address >> 8;
+        byte[]? arr = _wr[page];
+        if (arr is not null)
         {
-            case 0x0:
-                if (address == 0)
-                {
-                    _portDdr = value;
-                    UpdateFloating();
-                    UpdateMap();
-                    return;
-                }
-                if (address == 1)
-                {
-                    _portData = value;
-                    UpdateFloating();
-                    UpdateMap();
-                    return;
-                }
-                Ram[address] = value;
-                return;
-            case 0x1: case 0x2: case 0x3: case 0x4: case 0x5: case 0x6: case 0x7:
-                if (!_ultimax) Ram[address] = value;
-                return;
-            case 0xA: case 0xB: case 0xC:
-                if (!_ultimax) Ram[address] = value;
-                return;
-            case 0xD:
-                if (_mapD000 == Map.Io)
-                    WriteIo(address, value);
-                else
-                    Ram[address] = value;
-                return;
-            case 0xE: case 0xF:
-                if (!_ultimax) Ram[address] = value;
-                return;
-            default: // $8000-$9FFF: RAM under ROML is still written
-                Ram[address] = value;
-                return;
+            arr[_wrBias[page] + address] = value;
+            return;
         }
+        WriteSpecial(address, value);
+    }
+
+    private void WriteSpecial(ushort address, byte value)
+    {
+        LastBusValue = value;
+        if ((address >> 8) == 0)
+        {
+            if (address == 0)
+            {
+                _portDdr = value;
+                UpdateFloating();
+                UpdateMap();
+            }
+            else if (address == 1)
+            {
+                _portData = value;
+                UpdateFloating();
+                UpdateMap();
+            }
+            else
+            {
+                Ram[address] = value;
+            }
+            return;
+        }
+        if ((address & 0xF000) == 0xD000 && _mapD000 == Map.Io)
+            WriteIo(address, value);
     }
 
     private void WriteIo(ushort address, byte value)
@@ -308,22 +432,27 @@ public sealed class C64Memory : IBus, IVicMemory
         {
             case 0xD0: case 0xD1: case 0xD2: case 0xD3:
                 Vic?.Write(address & 0x3F, value);
+                IoAccessed?.Invoke();
                 return;
             case 0xD4: case 0xD5: case 0xD6: case 0xD7:
                 LastSidWrite = value;
                 Sid?.Write(address & 0x1F, value);
+                IoAccessed?.Invoke();
                 return;
             case 0xD8: case 0xD9: case 0xDA: case 0xDB:
                 ColorRam[address & 0x3FF] = (byte)(value & 0x0F);
                 return;
             case 0xDC:
                 Cia1?.Write(address & 0x0F, value);
+                IoAccessed?.Invoke();
                 return;
             case 0xDD:
                 Cia2?.Write(address & 0x0F, value);
+                IoAccessed?.Invoke();
                 return;
             default: // $DE00-$DFFF: I/O 1 and I/O 2 on the expansion port
                 _expansion?.WriteIo(address, value);
+                IoAccessed?.Invoke();
                 return;
         }
     }

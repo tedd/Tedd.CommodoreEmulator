@@ -1,3 +1,4 @@
+using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Hosting;
 
 namespace Tedd.Commodore.Embedding;
@@ -25,4 +26,16 @@ public sealed class EmbeddedEmulatorOptions
 
     /// <summary>Silence put in front of audio that finds the queue empty (<see cref="AudioOutput.PrimeSeconds"/>). Default 0.06 s.</summary>
     public double AudioPrimeSeconds { get; set; } = 0.06;
+
+    /// <summary>Video timing standard (PAL 0.985248 MHz or NTSC 1.022727 MHz). Default PAL.</summary>
+    public VideoStandard VideoStandard { get; set; } = VideoStandard.Pal;
+
+    /// <summary>When true, overrides the PAL/NTSC preset frequency with <see cref="CustomFrequencyMhz"/>.</summary>
+    public bool UseCustomFrequency { get; set; }
+
+    /// <summary>Optional custom frequency in MHz (finite positive double).</summary>
+    public double? CustomFrequencyMhz { get; set; }
+
+    /// <summary>Controls whether custom MHz scales only the active CPU or the whole machine. Default <see cref="ClockScalingMode.CpuOnly"/>.</summary>
+    public ClockScalingMode ClockScalingMode { get; set; } = ClockScalingMode.CpuOnly;
 }

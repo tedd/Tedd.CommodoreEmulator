@@ -48,8 +48,9 @@ A Commodore 128: `new EmbeddedEmulator(C128RomSet.Load("roms"), new EmbeddedEmul
 |---|---|
 | `Update(deltaSeconds)` | From your loop. Runs as many whole frames as the elapsed time asks for, at most `MaxFramesPerUpdate` (3); after a longer hitch the backlog is dropped instead of caught up. Returns the number of frames run. |
 | `RunFrame()` | Exactly one frame, whatever the time: offline rendering, tests, frame stepping. |
-| `Start()` / `Stop()` | On a thread of its own, paced to real time. Your render loop just picks up frames. |
+| `Start()` / `Stop()` | On a thread of its own, paced to `TargetFrameRate` (50.125 Hz PAL, 59.826 Hz NTSC, or scaled in `WholeMachine` mode). Your render loop just picks up frames. |
 | `Paused`, `Warp` | Freeze (and flush the audio); run flat out with the sound muted. |
+| `VideoStandard`, `UseCustomFrequency`, `CustomFrequencyMhz`, `ClockScalingMode` | Select PAL (`0.985248` MHz, 384 x 272 visible) or NTSC (`1.022727` MHz, 384 x 235 visible), or override with any positive `double` MHz frequency in `CpuOnly` or `WholeMachine` mode. |
 
 A PAL frame of a C64 with its 1541 takes about 3 ms on a current desktop CPU, so the emulator needs about a sixth of
 one core either way.

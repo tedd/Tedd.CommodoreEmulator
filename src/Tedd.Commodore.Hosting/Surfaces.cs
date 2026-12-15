@@ -40,6 +40,15 @@ public readonly struct VideoFrame
         Height = visibleHeight;
     }
 
+    /// <summary>A VIC-II frame using the chip's active PAL or NTSC geometry.</summary>
+    public static VideoFrame ForVic(VicII vic, long frameNumber)
+    {
+        var vis = vic.CurrentVisibleArea;
+        return new VideoFrame(vic.Frame, frameNumber, VideoSource.VicII,
+            vic.CurrentFrameWidth, vic.CurrentFrameHeight,
+            vis.X, vis.Y, vis.Width, vis.Height);
+    }
+
     /// <summary>A VDC frame (the whole 768 x 272 buffer is visible).</summary>
     public static VideoFrame ForVdc(uint[] pixels, long frameNumber) =>
         new(pixels, frameNumber, VideoSource.Vdc, Vdc8563.FrameWidth, Vdc8563.FrameHeight, 0, 0, Vdc8563.FrameWidth, Vdc8563.FrameHeight);

@@ -11,6 +11,25 @@
         <label class="chk" title="@(_roms.IsC128Complete ? "Commodore 128: 8502 + Z80, 128K, VIC-IIe and the 80 column VDC" : "Needs the C128 ROM images, see the ROM panel")">
             <input type="radio" name="machine" checked="@IsC128" @onchange="() => SelectMachine(MachineModel.C128)" /> Commodore 128@(_roms.IsC128Complete ? "" : " (ROMs missing)")
         </label>
+        <span class="sep">·</span>
+        <label class="chk" title="Video timing standard: PAL (0.985248 MHz, 50.125 Hz) or NTSC (1.022727 MHz, 59.826 Hz)">Video:
+            <select value="@_videoStandard" @onchange="OnVideoStandardChanged">
+                <option value="@VideoStandard.Pal">PAL</option>
+                <option value="@VideoStandard.Ntsc">NTSC</option>
+            </select>
+        </label>
+        <label class="chk" title="Override the default PAL/NTSC clock frequency with a custom MHz value">
+            <input type="checkbox" checked="@_useCustomFrequency" @onchange="OnUseCustomFrequencyChanged" /> Custom
+        </label>
+        <label class="chk" title="Clock frequency in MHz (readonly unless Custom is enabled; accepts double values such as 0.1, 1.0, 1000, 10000)">
+            <input class="mhz-input" type="text" inputmode="decimal" readonly="@(!_useCustomFrequency)" value="@_mhzInputText" @onchange="OnMhzInputChanged" /> MHz
+        </label>
+        <label class="chk" title="CPU only keeps PAL/NTSC video refresh and SID audio at real-time speed while scaling CPU execution; Whole machine scales all chips together">Scale:
+            <select value="@_clockScalingMode" disabled="@(!_useCustomFrequency)" @onchange="OnClockScalingModeChanged">
+                <option value="@ClockScalingMode.CpuOnly">CPU only</option>
+                <option value="@ClockScalingMode.WholeMachine">Whole machine</option>
+            </select>
+        </label>
         @if (IsC128)
         {
             <span class="spacer"></span>
@@ -107,7 +126,7 @@
         <span class="stat" title="Emulated frames per second (50.1 = real time) and share of time spent emulating">
             <b>@_fps.ToString("0.0")</b> fps · @((_load * 100).ToString("0"))% load
         </span>
-        <span class="stat" title="Which machine and which CPU is running">@(IsC128 ? "C128" : "C64") · @CpuLabel@(IsC128 && _session is not null ? (_session.ShowingVdc ? " · 80 col" : " · 40 col") : "")</span>
+        <span class="stat" title="Which machine, video standard, CPU and effective frequency are running">@(IsC128 ? "C128" : "C64") · @(_videoStandard == VideoStandard.Ntsc ? "NTSC" : "PAL") · @CpuLabel · @SpeedStatusLabel@(IsC128 && _session is not null ? (_session.ShowingVdc ? " · 80 col" : " · 40 col") : "")</span>
         <span class="stat @(_basicReady ? "ok" : "")" title="BASIC READY. prompt detected"><span class="led"></span> BASIC ready</span>
         <span class="stat" title="Audio context state">audio: @_audioState</span>
         <span class="stat media" title="Attached media">@(string.IsNullOrEmpty(_session?.MediaDescription) ? "no media" : _session!.MediaDescription)</span>

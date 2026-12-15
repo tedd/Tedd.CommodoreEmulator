@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using Tedd.Commodore.Emulator.C64;
+using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Hosting;
 
 namespace Tedd.Commodore.Web.Interop;
@@ -122,14 +123,23 @@ public static partial class BrowserLoop
             }
             else
             {
+                double targetFps = Math.Max(0.001, session.TargetFrameRate);
+                double frameSeconds = 1.0 / targetFps;
+                bool wholeTurbo = session.ClockScalingMode == ClockScalingMode.WholeMachine && session.SpeedMultiplier > 1.0;
+                int maxFrames = wholeTurbo
+                    ? (int)Math.Min(100.0, Math.Ceiling(MaxFramesPerTick * session.SpeedMultiplier))
+                    : MaxFramesPerTick;
+
                 _accumulator += dt;
-                while (_accumulator >= FrameSeconds && frames < MaxFramesPerTick)
+                while (_accumulator >= frameSeconds && frames < maxFrames)
                 {
                     session.RunFrame();
-                    _accumulator -= FrameSeconds;
+                    _accumulator -= frameSeconds;
                     frames++;
+                    if (wholeTurbo && Clock.Elapsed.TotalMilliseconds - start >= WarpBudgetMs)
+                        break;
                 }
-                if (_accumulator > FrameSeconds * MaxFramesPerTick)
+                if (_accumulator > frameSeconds * maxFrames)
                     _accumulator = 0; // we are behind; drop the backlog instead of stuttering forever
             }
             if (frames > 0) _video?.Flush();

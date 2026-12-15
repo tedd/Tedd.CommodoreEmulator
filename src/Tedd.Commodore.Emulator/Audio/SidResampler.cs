@@ -19,8 +19,8 @@ public sealed class SidResampler
 {
     private readonly Sid6581 _sid;
     private readonly int _sampleRate;
-    private readonly double _clockFrequency;
-    private readonly double _cyclesPerSample;
+    private double _clockFrequency;
+    private double _cyclesPerSample;
     private readonly short[] _buffer;
 
     private long _written;      // total samples written to the ring buffer (producer side)
@@ -56,6 +56,24 @@ public sealed class SidResampler
     /// <summary>System clock frequency in Hz.</summary>
     public double ClockFrequency => _clockFrequency;
 
+    /// <summary>
+    /// Updates the effective system clock frequency in Hz (for PAL/NTSC switching or whole-machine speed scaling)
+    /// while preserving fractional sample phase without discontinuities.
+    /// </summary>
+    public void SetClockFrequency(double clockFrequency)
+    {
+        if (!(clockFrequency > 0) || double.IsNaN(clockFrequency) || double.IsInfinity(clockFrequency))
+            throw new ArgumentOutOfRangeException(nameof(clockFrequency));
+        if (Math.Abs(clockFrequency - _clockFrequency) < 1e-9)
+            return;
+
+        double scale = clockFrequency / _clockFrequency;
+        _phase *= scale;
+        _accumulator *= scale;
+        _clockFrequency = clockFrequency;
+        _cyclesPerSample = clockFrequency / _sampleRate;
+    }
+
     /// <summary>Ring buffer capacity in samples.</summary>
     public int Capacity => _buffer.Length;
 
@@ -83,13 +101,19 @@ public sealed class SidResampler
             return;
         }
 
-        // The sample boundary falls inside this cycle: the first fraction f of the cycle completes the current
-        // window, the remainder starts the next one.
-        double f = (_clockFrequency - _phase) / _sampleRate;
-        _accumulator += v * f;
-        Emit(_accumulator / _cyclesPerSample);
-        _accumulator = v * (1.0 - f);
-        _phase = next - _clockFrequency;
+        // One or more sample boundaries fall inside this cycle.
+        double remaining = 1.0;
+        while (_phase + remaining * _sampleRate >= _clockFrequency)
+        {
+            double f = (_clockFrequency - _phase) / _sampleRate;
+            _accumulator += v * f;
+            Emit(_accumulator / _cyclesPerSample);
+            _accumulator = 0.0;
+            _phase = 0.0;
+            remaining -= f;
+        }
+        _accumulator = v * remaining;
+        _phase = remaining * _sampleRate;
     }
 
     /// <summary>

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -49,6 +51,11 @@ public partial class MainWindow : Window
     private string? _diskPath;
     private string _romDescription = "";
     private MachineModel _model = MachineModel.C64;
+    private VideoStandard _videoStandard = VideoStandard.Pal;
+    private bool _useCustomFrequency;
+    private double _customFrequencyMhz = CommodoreMachine.PalClockFrequencyMhz;
+    private ClockScalingMode _clockScalingMode = ClockScalingMode.CpuOnly;
+    private bool _suppressClockUiEvents;
 
     public MainWindow()
     {
@@ -132,6 +139,10 @@ public partial class MainWindow : Window
         StopMachine();
         _model = model;
         _session = session;
+        session.VideoStandard = _videoStandard;
+        session.ClockScalingMode = _clockScalingMode;
+        session.CustomFrequencyMhz = _customFrequencyMhz;
+        session.UseCustomFrequency = _useCustomFrequency;
 
         _videoSink = new WpfVideoSink();
         session.Video = _videoSink;
@@ -159,6 +170,7 @@ public partial class MainWindow : Window
         _diskPath = null;
         Title = model == MachineModel.C128 ? "Tedd.CommodoreEmulator - Commodore 128" : "Tedd.CommodoreEmulator - Commodore 64";
         UpdateMachineMenus();
+        SyncClockControls();
         UpdateMenuGestures();
 
         CompositionTarget.Rendering += OnRendering;
@@ -231,9 +243,11 @@ public partial class MainWindow : Window
             string disk = drive.Disk.Disk is null ? "no disk" : Path.GetFileName(_diskPath ?? "disk");
             DriveText.Text = $"8: {disk}  T{drive.Disk.Track:0.#}{(drive.MotorOn ? " *" : "")}";
         }
+        string stdLabel = _videoStandard == VideoStandard.Ntsc ? "NTSC" : "PAL";
+        string mhzLabel = $"{FormatMhz(_session.FrequencyMhz)} MHz";
         MachineText.Text = _session.Machine is C128 c128
-            ? $"C128 {(c128.C64Mode ? "(64 mode)" : c128.Z80Active ? "Z80" : "8502")}{(c128.Vic.FastMode ? " 2MHz" : "")} {(_session.ShowingVdc ? "80" : "40")} col"
-            : "C64";
+            ? $"C128 {stdLabel} {(c128.C64Mode ? "(64 mode)" : c128.Z80Active ? "Z80" : "8502")}{(c128.Vic.FastMode ? " 2MHz" : "")} · {mhzLabel} · {(_session.ShowingVdc ? "80" : "40")} col"
+            : $"C64 {stdLabel} · {mhzLabel}";
         string media = _session.MediaDescription;
         MediaText.Text = media.Length == 0 ? _romDescription : media;
     }
@@ -243,6 +257,8 @@ public partial class MainWindow : Window
         bool c128 = _model == MachineModel.C128;
         C64Menu.IsChecked = !c128;
         C128Menu.IsChecked = c128;
+        PalMenu.IsChecked = _videoStandard == VideoStandard.Pal;
+        NtscMenu.IsChecked = _videoStandard == VideoStandard.Ntsc;
         C128Separator.Visibility = ColumnsMenu.Visibility = CapsLockMenu.Visibility = DisplayMenu.Visibility = c128 ? Visibility.Visible : Visibility.Collapsed;
         if (_session is not null)
         {
@@ -349,6 +365,7 @@ public partial class MainWindow : Window
     private void Window_KeyDown(object sender, KeyEventArgs e)
     {
         if (_session is null || _runner is null) return;
+        if (e.OriginalSource is TextBox) return;
         var key = WpfKeyCodes.ResolveKey(e);
         if (e.IsRepeat) { e.Handled = true; return; }
 
@@ -379,6 +396,7 @@ public partial class MainWindow : Window
     private void Window_KeyUp(object sender, KeyEventArgs e)
     {
         if (_session is null || _runner is null) return;
+        if (e.OriginalSource is TextBox) return;
         var key = WpfKeyCodes.ResolveKey(e);
         if (!WpfKeyCodes.TryGetCode(key, out var code)) return;
         var session = _session;
@@ -400,6 +418,177 @@ public partial class MainWindow : Window
 
     private void SelectC64_Click(object sender, RoutedEventArgs e) => SwitchMachine(MachineModel.C64);
     private void SelectC128_Click(object sender, RoutedEventArgs e) => SwitchMachine(MachineModel.C128);
+    private void SelectPal_Click(object sender, RoutedEventArgs e) => ApplyVideoStandard(VideoStandard.Pal, refocusScreen: true);
+    private void SelectNtsc_Click(object sender, RoutedEventArgs e) => ApplyVideoStandard(VideoStandard.Ntsc, refocusScreen: true);
+
+    private static string FormatMhz(double mhz) =>
+        mhz.ToString("0.######", CultureInfo.InvariantCulture);
+
+    private static bool TryParseMhz(string? text, out double mhz)
+    {
+        mhz = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        string normalized = text.Trim();
+        return (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out mhz)
+                || double.TryParse(normalized, NumberStyles.Float, CultureInfo.CurrentCulture, out mhz)
+                || double.TryParse(normalized.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out mhz))
+               && mhz > 0.0 && !double.IsNaN(mhz) && !double.IsInfinity(mhz);
+    }
+
+    private void SyncClockControls()
+    {
+        if (VideoStandardBox is null || CustomFrequencyCheck is null || FrequencyMhzBox is null || ScaleModeBox is null)
+            return;
+        _suppressClockUiEvents = true;
+        try
+        {
+            VideoStandardBox.SelectedIndex = _videoStandard == VideoStandard.Ntsc ? 1 : 0;
+            CustomFrequencyCheck.IsChecked = _useCustomFrequency;
+            FrequencyMhzBox.IsReadOnly = !_useCustomFrequency;
+            FrequencyMhzBox.Foreground = _useCustomFrequency ? Brushes.White : new SolidColorBrush(Color.FromRgb(0xAA, 0xAA, 0xAA));
+            FrequencyMhzBox.Background = _useCustomFrequency ? new SolidColorBrush(Color.FromRgb(0x14, 0x14, 0x14)) : new SolidColorBrush(Color.FromRgb(0x22, 0x22, 0x22));
+            double shownMhz = _useCustomFrequency ? _customFrequencyMhz : CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+            if (!FrequencyMhzBox.IsKeyboardFocused || !_useCustomFrequency)
+                FrequencyMhzBox.Text = FormatMhz(shownMhz);
+            ScaleModeBox.SelectedIndex = _clockScalingMode == ClockScalingMode.WholeMachine ? 1 : 0;
+            ScaleModeBox.IsEnabled = _useCustomFrequency;
+            PalMenu.IsChecked = _videoStandard == VideoStandard.Pal;
+            NtscMenu.IsChecked = _videoStandard == VideoStandard.Ntsc;
+        }
+        finally
+        {
+            _suppressClockUiEvents = false;
+        }
+    }
+
+    private void ApplyVideoStandard(VideoStandard standard, bool refocusScreen)
+    {
+        _videoStandard = standard;
+        if (!_useCustomFrequency)
+            _customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(standard);
+        if (_runner is not null && _session is not null)
+        {
+            var session = _session;
+            _runner.Invoke(() => session.VideoStandard = standard);
+        }
+        SyncClockControls();
+        UpdateStatus();
+        if (refocusScreen)
+            Focus();
+    }
+
+    private void VideoStandardBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressClockUiEvents || VideoStandardBox is null)
+            return;
+        ApplyVideoStandard(VideoStandardBox.SelectedIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal, refocusScreen: true);
+    }
+
+    private void CustomFrequencyCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressClockUiEvents || CustomFrequencyCheck is null)
+            return;
+        _useCustomFrequency = CustomFrequencyCheck.IsChecked == true;
+        if (!_useCustomFrequency)
+            _customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+        if (_runner is not null && _session is not null)
+        {
+            var session = _session;
+            double mhz = _customFrequencyMhz;
+            bool useCustom = _useCustomFrequency;
+            _runner.Invoke(() =>
+            {
+                if (useCustom)
+                    session.CustomFrequencyMhz = mhz;
+                session.UseCustomFrequency = useCustom;
+            });
+        }
+        SyncClockControls();
+        UpdateStatus();
+        if (!_useCustomFrequency)
+            Focus();
+    }
+
+    private void FrequencyMhzBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressClockUiEvents || !_useCustomFrequency || FrequencyMhzBox is null)
+            return;
+        if (TryParseMhz(FrequencyMhzBox.Text, out double mhz))
+        {
+            FrequencyMhzBox.BorderBrush = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x4A));
+            _customFrequencyMhz = mhz;
+            if (_runner is not null && _session is not null)
+            {
+                var session = _session;
+                _runner.Invoke(() => session.CustomFrequencyMhz = mhz);
+            }
+            UpdateStatus();
+        }
+        else
+        {
+            FrequencyMhzBox.BorderBrush = Brushes.IndianRed;
+        }
+    }
+
+    private void FrequencyMhzBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            CommitFrequencyText();
+            e.Handled = true;
+            Focus();
+        }
+        else if (e.Key == Key.Escape)
+        {
+            SyncClockControls();
+            e.Handled = true;
+            Focus();
+        }
+    }
+
+    private void FrequencyMhzBox_LostFocus(object sender, RoutedEventArgs e) => CommitFrequencyText();
+
+    private void CommitFrequencyText()
+    {
+        if (_suppressClockUiEvents || FrequencyMhzBox is null)
+            return;
+        if (_useCustomFrequency && TryParseMhz(FrequencyMhzBox.Text, out double mhz))
+            _customFrequencyMhz = mhz;
+        FrequencyMhzBox.BorderBrush = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x4A));
+        if (_runner is not null && _session is not null && _useCustomFrequency)
+        {
+            var session = _session;
+            double target = _customFrequencyMhz;
+            _runner.Invoke(() => session.CustomFrequencyMhz = target);
+        }
+        _suppressClockUiEvents = true;
+        try
+        {
+            double shownMhz = _useCustomFrequency ? _customFrequencyMhz : CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+            FrequencyMhzBox.Text = FormatMhz(shownMhz);
+        }
+        finally
+        {
+            _suppressClockUiEvents = false;
+        }
+        UpdateStatus();
+    }
+
+    private void ScaleModeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressClockUiEvents || ScaleModeBox is null)
+            return;
+        _clockScalingMode = ScaleModeBox.SelectedIndex == 1 ? ClockScalingMode.WholeMachine : ClockScalingMode.CpuOnly;
+        if (_runner is not null && _session is not null)
+        {
+            var session = _session;
+            var mode = _clockScalingMode;
+            _runner.Invoke(() => session.ClockScalingMode = mode);
+        }
+        UpdateStatus();
+        Focus();
+    }
 
     private void SwitchMachine(MachineModel model)
     {

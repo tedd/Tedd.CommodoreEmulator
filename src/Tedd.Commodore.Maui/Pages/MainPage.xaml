@@ -25,6 +25,9 @@
             <MenuFlyoutItem x:Name="ResetMenu" Text="Reset" Clicked="Reset_Clicked" />
             <MenuFlyoutItem x:Name="HardResetMenu" Text="Hard Reset (power cycle)" Clicked="HardReset_Clicked" />
             <MenuFlyoutSeparator />
+            <MenuFlyoutItem x:Name="PalMenu" Text="✓ PAL (0.985248 MHz, 50 Hz)" Clicked="Pal_Clicked" />
+            <MenuFlyoutItem x:Name="NtscMenu" Text="NTSC (1.022727 MHz, 60 Hz)" Clicked="Ntsc_Clicked" />
+            <MenuFlyoutSeparator />
             <MenuFlyoutItem x:Name="PauseMenu" Text="Pause / Freeze" Clicked="Pause_Clicked" />
             <MenuFlyoutItem x:Name="WarpMenu" Text="Warp Speed" Clicked="Warp_Clicked" />
             <MenuFlyoutSeparator />
@@ -46,19 +49,49 @@
         </MenuBarItem>
     </ContentPage.MenuBarItems>
 
-    <Grid RowDefinitions="*,Auto">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <ScrollView Grid.Row="0" Style="{StaticResource ToolBar}">
+            <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                <Label Text="Video:" VerticalOptions="Center" />
+                <Picker x:Name="VideoStandardPicker" WidthRequest="90" SelectedIndexChanged="VideoStandardPicker_SelectedIndexChanged">
+                    <Picker.ItemsSource>
+                        <x:Array Type="{x:Type x:String}">
+                            <x:String>PAL</x:String>
+                            <x:String>NTSC</x:String>
+                        </x:Array>
+                    </Picker.ItemsSource>
+                </Picker>
+                <CheckBox x:Name="CustomFrequencyCheck" VerticalOptions="Center" CheckedChanged="CustomFrequencyCheck_CheckedChanged" />
+                <Label Text="Custom" VerticalOptions="Center" />
+                <Entry x:Name="FrequencyMhzEntry" WidthRequest="110" Text="0.985248" IsReadOnly="True"
+                       FontFamily="{StaticResource MonoFont}" HorizontalTextAlignment="End" VerticalOptions="Center"
+                       TextChanged="FrequencyMhzEntry_TextChanged" Completed="FrequencyMhzEntry_Completed" Unfocused="FrequencyMhzEntry_Unfocused" />
+                <Label Text="MHz" VerticalOptions="Center" />
+                <Label Text="Scale:" VerticalOptions="Center" Margin="6,0,0,0" />
+                <Picker x:Name="ScaleModePicker" WidthRequest="145" IsEnabled="False" SelectedIndexChanged="ScaleModePicker_SelectedIndexChanged">
+                    <Picker.ItemsSource>
+                        <x:Array Type="{x:Type x:String}">
+                            <x:String>CPU only</x:String>
+                            <x:String>Whole machine</x:String>
+                        </x:Array>
+                    </Picker.ItemsSource>
+                </Picker>
+            </HorizontalStackLayout>
+        </ScrollView>
+
         <!-- Fills the row keeping its aspect ratio; Nearest sampling keeps C64 pixels hard edged squares. -->
-        <tedd:WriteableBitmapView x:Name="Screen" Grid.Row="0"
+        <tedd:WriteableBitmapView x:Name="Screen" Grid.Row="1"
                                   Aspect="AspectFit" FilterMode="Nearest" BackgroundColor="#101010" />
 
-        <Grid Grid.Row="1" Style="{StaticResource StatusBar}" ColumnDefinitions="70,Auto,70,*" ColumnSpacing="14">
+        <Grid Grid.Row="2" Style="{StaticResource StatusBar}" ColumnDefinitions="70,Auto,80,Auto,*" ColumnSpacing="14">
             <Label x:Name="FpsText" Grid.Column="0" Text="0.0 fps" VerticalOptions="Center" />
             <HorizontalStackLayout Grid.Column="1" Spacing="4">
                 <shapes:Ellipse x:Name="DriveLed" WidthRequest="10" HeightRequest="10" Fill="DarkRed" VerticalOptions="Center" />
                 <Label x:Name="DriveText" Text="No drive" WidthRequest="170" VerticalOptions="Center" />
             </HorizontalStackLayout>
             <Label x:Name="StateText" Grid.Column="2" Text="Running" VerticalOptions="Center" />
-            <Label x:Name="MediaText" Grid.Column="3" Text="" VerticalOptions="Center" LineBreakMode="TailTruncation" />
+            <Label x:Name="TimingText" Grid.Column="3" Text="PAL · 0.985248 MHz" VerticalOptions="Center" />
+            <Label x:Name="MediaText" Grid.Column="4" Text="" VerticalOptions="Center" LineBreakMode="TailTruncation" />
         </Grid>
     </Grid>
 </ContentPage>

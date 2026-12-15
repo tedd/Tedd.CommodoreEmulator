@@ -47,6 +47,8 @@ public sealed class Cpu6502
     public void SetOverflow();    // SO pin
     public void Clock();          // exactly one bus cycle
     public int  Step();           // run to next instruction boundary
+    public void RunCycles(long cycleCount);          // paged register-resident burst with exact Clock() tail fallback
+    public long RunCyclesAtLeast(long minCycles);    // whole-instruction burst for CPU-only MHz scaling
     public void Reset();          // immediate: PC from $FFFC, S=$FD, I=1
     public bool AtInstructionBoundary { get; }
     public bool Jammed { get; }
@@ -61,17 +63,23 @@ the documented SEI/CLI/PLP one-instruction delay and the branch delay.
 
 ## Machine timing model
 
-One C64 system cycle (PAL: 985 248 Hz, 63 cycles per raster line, 312 lines per frame):
+One system cycle (PAL 6569: 985 248 Hz, 63 cycles x 312 lines = 19 656 cycles/frame, 50 Hz CIA TOD; NTSC 6567R8: 1 022 727 Hz, 65 cycles x 263 lines = 17 095 cycles/frame, 60 Hz CIA TOD):
 
 ```
 vic.Clock();                 // φ1 half: VIC memory access, BA/AEC, IRQ; renders 8 pixels
+cia1.Clock(); cia2.Clock();
 cpu.Rdy = !vic.Ba;
 cpu.Irq = vic.Irq || cia1.IrqLine || expansion.Irq;
 cpu.Nmi = cia2.IrqLine || restoreKeyPressed || expansion.Nmi;
-cpu.Clock();                 // φ2 half: CPU bus access (stalls when Rdy is false)
-cia1.Clock(); cia2.Clock(); sid.Clock();
+cpu.Clock();                 // φ2 half: 1:1 cycle step (or fractional/burst budget in CpuOnly custom MHz mode)
+sid.Clock();
 drive.ClockRatio();          // 1541 runs at 1 000 000 Hz; fractional accumulator keeps the ratio exact
 ```
+
+Selective clock scaling (`CommodoreMachine.VideoStandard`, `UseCustomFrequency`, `CustomFrequencyMhz`, `ClockScalingMode`):
+* When `UseCustomFrequency` is `false`, `FrequencyMhz` tracks `DefaultFrequencyMhz` (`0.985248` PAL / `1.022727` NTSC) and `Clock()` executes in exact 1:1 single-cycle lockstep.
+* When `UseCustomFrequency` is `true` in `ClockScalingMode.CpuOnly`, VIC-II, SID, CIAs and the 1541 remain at the active PAL/NTSC system clock while the active CPU accumulates `FrequencyMhz / DefaultFrequencyMhz` cycles per system cycle (skipping CPU ticks when `< 1x`, or running register-resident bursts on `IPagedBus` via `Cpu6502.RunCyclesAtLeast` when `> 1x` with immediate `IoAccessed` interrupt/bank-switch refresh).
+* In `ClockScalingMode.WholeMachine`, all chips advance in 1:1 cycle lockstep while `TargetFrameRate` and `SidResampler.SetClockFrequency` scale proportionally by `SpeedMultiplier`.
 
 ## C64 memory map — `Tedd.Commodore.Emulator.C64.C64Memory : IBus, IVicMemory`
 
@@ -699,7 +707,9 @@ public sealed class EmbeddedEmulator : IDisposable   // one lock around frames, 
     VideoOutput Video; AudioOutput Audio; EmulatorSession Session; int SampleRate; const double FrameRate;
     int Update(double deltaSeconds);  bool RunFrame();          // from the host's loop (accumulator, MaxFramesPerUpdate cap)
     void Start(); void Stop(); bool IsRunning;                   // or on its own thread (EmulatorRunner sharing the lock)
-    bool Paused; bool Warp; DisplayOutput Display; KeyBindings Bindings; event Action<SystemCommand> Command;
+    bool Paused; bool Warp; VideoStandard VideoStandard; bool UseCustomFrequency; double CustomFrequencyMhz;
+    double DefaultFrequencyMhz; double FrequencyMhz; ClockScalingMode ClockScalingMode; double TargetFrameRate;
+    DisplayOutput Display; KeyBindings Bindings; event Action<SystemCommand> Command;
     void KeyDown(string? code); void KeyUp(string? code); void SetJoystick(...); void SetKey(...); void ReleaseAllInput();
     void AttachMedia(byte[] data, string fileName, bool autostart = true); void Reset(bool hard = false);
     ExpansionDevice? Expansion; void AttachExpansion(ExpansionDevice? device, bool reset = false);   // .NET devices

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Components.Web;
@@ -79,6 +80,11 @@ public partial class Emulator : ComponentBase, IDisposable
     private MachineModel _model = MachineModel.C64;
     private bool _columns80;
     private DisplayOutput _display = DisplayOutput.Auto;
+    private VideoStandard _videoStandard = VideoStandard.Pal;
+    private bool _useCustomFrequency;
+    private double _customFrequencyMhz = CommodoreMachine.PalClockFrequencyMhz;
+    private ClockScalingMode _clockScalingMode = ClockScalingMode.CpuOnly;
+    private string _mhzInputText = FormatMhz(CommodoreMachine.PalClockFrequencyMhz);
 
     public Emulator()
     {
@@ -165,6 +171,10 @@ public partial class Emulator : ComponentBase, IDisposable
             ? new EmulatorSession(_roms.ToC128RomSet(drive), _sampleRate, attachDrive: drive, columns80: _columns80)
             : new EmulatorSession(_roms.ToRomSet(drive), _sampleRate, attachDrive: drive);
         session.Display = _display;
+        session.VideoStandard = _videoStandard;
+        session.ClockScalingMode = _clockScalingMode;
+        session.CustomFrequencyMhz = _customFrequencyMhz;
+        session.UseCustomFrequency = _useCustomFrequency;
         _audio = new BrowserAudioSink(_sampleRate);
         session.Audio = _audio;
         session.Video = _video!;
@@ -259,6 +269,104 @@ public partial class Emulator : ComponentBase, IDisposable
     private string CpuLabel => _session?.Machine is C128 c
         ? (c.C64Mode ? "C64 mode" : c.Z80Active ? "Z80" : "8502") + (c.Vic.FastMode ? " 2 MHz" : "")
         : "6510";
+
+    private double EffectiveFrequencyMhz =>
+        _useCustomFrequency ? _customFrequencyMhz : CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+
+    private string SpeedStatusLabel =>
+        $"{FormatMhz(EffectiveFrequencyMhz)} MHz" + (_useCustomFrequency && _clockScalingMode == ClockScalingMode.WholeMachine ? " (machine)" : "");
+
+    private static string FormatMhz(double mhz) =>
+        mhz.ToString("0.######", CultureInfo.InvariantCulture);
+
+    private static bool TryParseMhz(string? text, out double mhz)
+    {
+        mhz = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        string normalized = text.Trim();
+        if ((double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out mhz)
+             || double.TryParse(normalized, NumberStyles.Float, CultureInfo.CurrentCulture, out mhz)
+             || double.TryParse(normalized.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out mhz))
+            && mhz > 0.0 && !double.IsNaN(mhz) && !double.IsInfinity(mhz))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private void OnVideoStandardChanged(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<VideoStandard>(e.Value?.ToString(), out var standard))
+            return;
+        _videoStandard = standard;
+        if (!_useCustomFrequency)
+        {
+            _customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(standard);
+            _mhzInputText = FormatMhz(_customFrequencyMhz);
+        }
+        if (_session is not null)
+        {
+            _session.VideoStandard = standard;
+            BrowserLoop.ResetPacing();
+        }
+    }
+
+    private void OnUseCustomFrequencyChanged(ChangeEventArgs e)
+    {
+        bool useCustom = e.Value is bool b ? b : string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+        _useCustomFrequency = useCustom;
+        if (!useCustom)
+        {
+            _customFrequencyMhz = CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard);
+            _mhzInputText = FormatMhz(_customFrequencyMhz);
+        }
+        if (_session is not null)
+        {
+            if (useCustom)
+                _session.CustomFrequencyMhz = _customFrequencyMhz;
+            _session.UseCustomFrequency = useCustom;
+            BrowserLoop.ResetPacing();
+        }
+    }
+
+    private void OnMhzInputChanged(ChangeEventArgs e)
+    {
+        string raw = e.Value?.ToString() ?? "";
+        if (!_useCustomFrequency)
+        {
+            _mhzInputText = FormatMhz(CommodoreMachine.GetDefaultFrequencyMhz(_videoStandard));
+            return;
+        }
+        if (TryParseMhz(raw, out double mhz))
+        {
+            _customFrequencyMhz = mhz;
+            _mhzInputText = FormatMhz(mhz);
+            if (_session is not null)
+            {
+                _session.CustomFrequencyMhz = mhz;
+                BrowserLoop.ResetPacing();
+            }
+            _message = null;
+        }
+        else
+        {
+            _mhzInputText = FormatMhz(_customFrequencyMhz);
+            _message = "Frequency must be a positive number in MHz (for example 0.1, 1.0, 1000, or 10000).";
+        }
+    }
+
+    private void OnClockScalingModeChanged(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<ClockScalingMode>(e.Value?.ToString(), out var mode))
+            return;
+        _clockScalingMode = mode;
+        if (_session is not null)
+        {
+            _session.ClockScalingMode = mode;
+            BrowserLoop.ResetPacing();
+        }
+    }
 
     #endregion
 

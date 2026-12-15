@@ -97,7 +97,50 @@ public sealed class EmulatorSession
     /// <summary>The frame that <see cref="RunFrame"/> would present now (for screenshots).</summary>
     public VideoFrame CurrentFrame => ShowingVdc
         ? VideoFrame.ForVdc(((C128)Machine).Vdc.Frame, Machine.Frames)
-        : new VideoFrame(Machine.Vic.Frame, Machine.Frames);
+        : VideoFrame.ForVic(Machine.Vic, Machine.Frames);
+
+    /// <summary>Active video timing standard (PAL 0.985248 MHz or NTSC 1.022727 MHz).</summary>
+    public VideoStandard VideoStandard
+    {
+        get => Machine.VideoStandard;
+        set => Machine.VideoStandard = value;
+    }
+
+    /// <summary>Default clock frequency in MHz for the active <see cref="VideoStandard"/>.</summary>
+    public double DefaultFrequencyMhz => Machine.DefaultFrequencyMhz;
+
+    /// <summary>False locks <see cref="FrequencyMhz"/> to <see cref="DefaultFrequencyMhz"/>; true uses <see cref="CustomFrequencyMhz"/>.</summary>
+    public bool UseCustomFrequency
+    {
+        get => Machine.UseCustomFrequency;
+        set => Machine.UseCustomFrequency = value;
+    }
+
+    /// <summary>Custom clock frequency in MHz (finite positive double).</summary>
+    public double CustomFrequencyMhz
+    {
+        get => Machine.CustomFrequencyMhz;
+        set => Machine.CustomFrequencyMhz = value;
+    }
+
+    /// <summary>Effective clock frequency in MHz.</summary>
+    public double FrequencyMhz => Machine.FrequencyMhz;
+
+    /// <summary>Controls whether custom MHz scales only the active CPU or the whole machine.</summary>
+    public ClockScalingMode ClockScalingMode
+    {
+        get => Machine.ClockScalingMode;
+        set => Machine.ClockScalingMode = value;
+    }
+
+    /// <summary>Effective frequency multiplier relative to the active PAL/NTSC standard.</summary>
+    public double SpeedMultiplier => Machine.SpeedMultiplier;
+
+    /// <summary>Base video refresh rate in Hz for the active PAL/NTSC standard.</summary>
+    public double CurrentFrameRate => Machine.CurrentFrameRate;
+
+    /// <summary>Target host frame rate in Hz (accounts for <see cref="ClockScalingMode.WholeMachine"/> scaling).</summary>
+    public double TargetFrameRate => Machine.TargetFrameRate;
 
     /// <summary>Where frames go. Replace at any time (from the emulation thread or while paused).</summary>
     public IVideoSink Video
@@ -142,14 +185,16 @@ public sealed class EmulatorSession
 
     #region Running
 
-    /// <summary>Runs one PAL frame (unless paused), presents it and pushes the produced audio.</summary>
+    /// <summary>Runs one video frame (unless paused), presents it and pushes the produced audio.</summary>
     public void RunFrame()
     {
         if (Paused) return;
         Machine.RunFrame();
         _video.PresentFrame(CurrentFrame);
         int n = Machine.Audio.Read(_audioScratch);
-        if (_warp)
+        bool muteExtremeWholeMachine = Machine.ClockScalingMode == ClockScalingMode.WholeMachine
+            && (Machine.SpeedMultiplier < 0.1 || Machine.SpeedMultiplier > 8.0);
+        if (_warp || muteExtremeWholeMachine)
             _audio.Clear();
         else if (n > 0)
             _audio.Write(_audioScratch.AsSpan(0, n));

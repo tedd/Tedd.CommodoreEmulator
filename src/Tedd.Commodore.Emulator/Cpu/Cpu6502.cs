@@ -20,7 +20,7 @@ namespace Tedd.Commodore.Emulator.Cpu;
 /// but keeps executing write cycles.
 /// <see cref="SetOverflow"/> models the SO pin (used by the 1541 for "byte ready").
 /// </summary>
-public sealed class Cpu6502
+public sealed partial class Cpu6502
 {
     public const byte FlagC = 0x01;
     public const byte FlagZ = 0x02;
@@ -50,6 +50,7 @@ public sealed class Cpu6502
     public static OpcodeInfo GetOpcodeInfo(byte opcode) => Infos[opcode];
 
     private readonly IBus _bus;
+    private readonly IPagedBus? _pagedBus;
 
     /// <summary>
     /// When set, every bus read and write the CPU performs is recorded here (the memory viewer's read/write
@@ -126,6 +127,7 @@ public sealed class Cpu6502
     public Cpu6502(IBus bus)
     {
         _bus = bus ?? throw new ArgumentNullException(nameof(bus));
+        _pagedBus = bus as IPagedBus;
         _p = FlagU | FlagI;
         S = 0xFD;
     }

@@ -1,9 +1,11 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Emulator.Tools;
+using Tedd.Commodore.Emulator.Video;
 using Tedd.Commodore.Hosting;
 using static SDL2.SDL;
 
@@ -44,14 +46,15 @@ internal sealed class SdlHost : IDisposable
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0"); // nearest neighbour: crisp pixels at integer scales
 
         string title = TitlePrefix + (session.Model == MachineModel.C128 ? "C128" : "C64");
-        // The window is sized for the 40 column picture; the 80 column one gets the same height and twice the width.
-        int windowWidth = (session.ShowingVdc ? Emulator.Video.Vdc8563.FrameWidth : SdlVideoSink.DefaultWidth) * scale;
+        var initialFrame = session.CurrentFrame;
+        int windowWidth = initialFrame.Width * scale;
+        int windowHeight = initialFrame.Height * scale;
         _window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            windowWidth, SdlVideoSink.DefaultHeight * scale,
+            windowWidth, windowHeight,
             SDL_WindowFlags.SDL_WINDOW_SHOWN | SDL_WindowFlags.SDL_WINDOW_RESIZABLE | SDL_WindowFlags.SDL_WINDOW_ALLOW_HIGHDPI);
         if (_window == IntPtr.Zero)
             throw new SdlException("SDL_CreateWindow");
-        SDL_SetWindowMinimumSize(_window, SdlVideoSink.DefaultWidth, SdlVideoSink.DefaultHeight);
+        SDL_SetWindowMinimumSize(_window, SdlVideoSink.DefaultWidth, VicII.NtscVisibleArea.Height);
 
         // No PRESENTVSYNC: presentation is paced by the emulator's frames (see Run), not by the display.
         _renderer = SDL_CreateRenderer(_window, -1, SDL_RendererFlags.SDL_RENDERER_ACCELERATED);
@@ -386,6 +389,7 @@ internal sealed class SdlHost : IDisposable
         s.Append(_runner.Paused ? "paused     " : $"{_runner.MeasuredFps,5:F1} fps  ");
         if (_runner.Warp) s.Append("warp  ");
         s.Append($"display {displayFps,3:F0} fps");
+        s.Append($" | {(m.VideoStandard == VideoStandard.Ntsc ? "NTSC" : "PAL")} {m.FrequencyMhz.ToString("0.######", CultureInfo.InvariantCulture)} MHz");
         s.Append(" | ").Append(string.IsNullOrEmpty(_session.MediaDescription) ? "no media" : _session.MediaDescription);
         if (m.Drive is { } drive)
         {

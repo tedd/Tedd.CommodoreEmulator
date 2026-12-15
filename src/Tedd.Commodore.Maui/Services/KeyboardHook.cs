@@ -108,7 +108,7 @@ public sealed class KeyboardHook : IDisposable
 
     private void OnPreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
-        if (PopupOpen()) return;
+        if (PopupOpen() || e.OriginalSource is Microsoft.UI.Xaml.Controls.TextBox) return;
         if (!WinUIKeyCodes.TryGetCode(e.OriginalKey, out var code)) return;
         var args = new PhysicalKeyEvent(code, e.KeyStatus.WasKeyDown);
         KeyDown?.Invoke(args);
@@ -117,7 +117,7 @@ public sealed class KeyboardHook : IDisposable
 
     private void OnPreviewKeyUp(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
-        if (PopupOpen()) return;
+        if (PopupOpen() || e.OriginalSource is Microsoft.UI.Xaml.Controls.TextBox) return;
         if (!WinUIKeyCodes.TryGetCode(e.OriginalKey, out var code)) return;
         var args = new PhysicalKeyEvent(code, false);
         KeyUp?.Invoke(args);

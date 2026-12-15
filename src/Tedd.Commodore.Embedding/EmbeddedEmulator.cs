@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using Tedd.Commodore.Emulator.C128;
 using Tedd.Commodore.Emulator.C64;
 using Tedd.Commodore.Emulator.Machines;
@@ -58,6 +59,11 @@ public sealed class EmbeddedEmulator : IDisposable
     private EmbeddedEmulator(EmbeddedEmulatorOptions options, Func<EmbeddedEmulatorOptions, EmulatorSession> createSession)
     {
         Session = createSession(options);
+        Session.VideoStandard = options.VideoStandard;
+        Session.ClockScalingMode = options.ClockScalingMode;
+        if (options.CustomFrequencyMhz is { } customMhz)
+            Session.CustomFrequencyMhz = customMhz;
+        Session.UseCustomFrequency = options.UseCustomFrequency;
         Video = new VideoOutput();
         Audio = new AudioOutput(Session.SampleRate, options.AudioMaxLatencySeconds, options.AudioPrimeSeconds);
         Session.Video = Video;
@@ -125,6 +131,80 @@ public sealed class EmbeddedEmulator : IDisposable
         set { lock (_sync) Session.Warp = value; }
     }
 
+    /// <summary>Active video timing standard (PAL 0.985248 MHz or NTSC 1.022727 MHz).</summary>
+    public VideoStandard VideoStandard
+    {
+        get { lock (_sync) return Session.VideoStandard; }
+        set
+        {
+            lock (_sync)
+            {
+                Session.VideoStandard = value;
+                _accumulator = 0;
+            }
+        }
+    }
+
+    /// <summary>Default clock frequency in MHz for the active <see cref="VideoStandard"/>.</summary>
+    public double DefaultFrequencyMhz
+    {
+        get { lock (_sync) return Session.DefaultFrequencyMhz; }
+    }
+
+    /// <summary>False locks <see cref="FrequencyMhz"/> to <see cref="DefaultFrequencyMhz"/>; true uses <see cref="CustomFrequencyMhz"/>.</summary>
+    public bool UseCustomFrequency
+    {
+        get { lock (_sync) return Session.UseCustomFrequency; }
+        set
+        {
+            lock (_sync)
+            {
+                Session.UseCustomFrequency = value;
+                _accumulator = 0;
+            }
+        }
+    }
+
+    /// <summary>Custom clock frequency in MHz (finite positive double).</summary>
+    public double CustomFrequencyMhz
+    {
+        get { lock (_sync) return Session.CustomFrequencyMhz; }
+        set
+        {
+            lock (_sync)
+            {
+                Session.CustomFrequencyMhz = value;
+                _accumulator = 0;
+            }
+        }
+    }
+
+    /// <summary>Effective clock frequency in MHz.</summary>
+    public double FrequencyMhz
+    {
+        get { lock (_sync) return Session.FrequencyMhz; }
+    }
+
+    /// <summary>Controls whether custom MHz scales only the active CPU or the whole machine.</summary>
+    public ClockScalingMode ClockScalingMode
+    {
+        get { lock (_sync) return Session.ClockScalingMode; }
+        set
+        {
+            lock (_sync)
+            {
+                Session.ClockScalingMode = value;
+                _accumulator = 0;
+            }
+        }
+    }
+
+    /// <summary>Target host frame rate in Hz for the active video standard and scaling mode.</summary>
+    public double TargetFrameRate
+    {
+        get { lock (_sync) return Session.TargetFrameRate; }
+    }
+
     /// <summary>Which picture a C128 presents: the VIC-II, the VDC, or whichever the 40/80 key selects (ignored on a C64).</summary>
     public DisplayOutput Display
     {
@@ -179,14 +259,25 @@ public sealed class EmbeddedEmulator : IDisposable
                 return frames;
             }
 
+            double targetFps = Session.TargetFrameRate;
+            double frameSeconds = targetFps > 0 ? 1.0 / targetFps : FrameSeconds;
+            bool wholeTurbo = Session.ClockScalingMode == ClockScalingMode.WholeMachine && Session.SpeedMultiplier > 1.0;
+            int cap = wholeTurbo
+                ? (int)Math.Min(10_000.0, Math.Ceiling(_maxFramesPerUpdate * Session.SpeedMultiplier))
+                : _maxFramesPerUpdate;
+            long sliceStart = wholeTurbo ? Stopwatch.GetTimestamp() : 0;
+            long sliceBudgetTicks = wholeTurbo ? (long)(Stopwatch.Frequency * 0.012) : 0;
+
             _accumulator += deltaSeconds;
-            while (_accumulator >= FrameSeconds && frames < _maxFramesPerUpdate)
+            while (_accumulator >= frameSeconds && frames < cap)
             {
                 Session.RunFrame();
-                _accumulator -= FrameSeconds;
+                _accumulator -= frameSeconds;
                 frames++;
+                if (wholeTurbo && Stopwatch.GetTimestamp() - sliceStart >= sliceBudgetTicks)
+                    break;
             }
-            if (_accumulator >= FrameSeconds)
+            if (_accumulator >= frameSeconds)
                 _accumulator = 0; // still behind after the cap: drop the backlog rather than spiral
             return frames;
         }

@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Tedd.Commodore.Emulator.Bus;
+using Tedd.Commodore.Emulator.Machines;
 
 namespace Tedd.Commodore.Emulator.Video;
 
@@ -24,7 +25,7 @@ namespace Tedd.Commodore.Emulator.Video;
 /// 4 + XSCROLL of cycle n, i.e. column k occupies X = $18 + 8k + XSCROLL .. +7, cf. the "Graph." row of the
 /// 6569 diagram in 3.6.3). The same X coordinate is used for the sprite X compare (3.8.1 rule 6) and the border
 /// compares (3.9), so a sprite with X = $18 starts at the display window's left edge.
-/// <see cref="XToFrameColumn"/> / <see cref="FrameColumnToX"/> convert between X coordinates and frame
+/// <see cref="XToFrameColumn(int)"/> / <see cref="FrameColumnToX(int)"/> convert between X coordinates and frame
 /// buffer columns.</para>
 ///
 /// <para><b>Frame buffer layout.</b> <see cref="Frame"/> holds <see cref="FrameWidth"/> x
@@ -63,6 +64,37 @@ public sealed partial class VicII : IClockable
     /// <summary>Highest X coordinate of a line; the counter wraps from here to $000 (3.6.3, 6569 diagram).</summary>
     public const int LastX = 0x1F7;
 
+    /// <summary>PAL (6569) cycles per raster line.</summary>
+    public const int PalCyclesPerLine = CyclesPerLine;
+    /// <summary>PAL (6569) raster lines per frame.</summary>
+    public const int PalLinesPerFrame = LinesPerFrame;
+    /// <summary>PAL (6569) full raster width in pixels.</summary>
+    public const int PalFrameWidth = FrameWidth;
+    /// <summary>PAL (6569) full raster height in pixels.</summary>
+    public const int PalFrameHeight = FrameHeight;
+    /// <summary>PAL (6569) X coordinate of cycle 1 pixel 0.</summary>
+    public const int PalFirstXOfLine = FirstXOfLine;
+    /// <summary>PAL (6569) highest X coordinate before wrap to $000.</summary>
+    public const int PalLastX = LastX;
+
+    /// <summary>NTSC (6567R8) cycles per raster line (3.6.1).</summary>
+    public const int NtscCyclesPerLine = 65;
+    /// <summary>NTSC (6567R8) raster lines per frame (3.6.1).</summary>
+    public const int NtscLinesPerFrame = 263;
+    /// <summary>NTSC (6567R8) full raster width in pixels: 65 cycles x 8 pixels.</summary>
+    public const int NtscFrameWidth = NtscCyclesPerLine * 8;
+    /// <summary>NTSC (6567R8) full raster height in pixels.</summary>
+    public const int NtscFrameHeight = NtscLinesPerFrame;
+    /// <summary>NTSC (6567R8) X coordinate of cycle 1 pixel 0 (3.6.1: 412 = $19C).</summary>
+    public const int NtscFirstXOfLine = 0x19C;
+    /// <summary>NTSC (6567R8) highest X coordinate before wrap to $000 (3.6.1: $1FF).</summary>
+    public const int NtscLastX = 0x1FF;
+
+    /// <summary>Maximum raster width across PAL and NTSC standards.</summary>
+    public const int MaxFrameWidth = NtscFrameWidth;
+    /// <summary>Maximum raster height across PAL and NTSC standards.</summary>
+    public const int MaxFrameHeight = PalFrameHeight;
+
     /// <summary>Left edge (X coordinate) of the 40 column display window, CSEL = 1 (3.9).</summary>
     public const int DisplayWindowLeft40 = 0x18;
     /// <summary>Left edge (X coordinate) of the 38 column display window, CSEL = 0 (3.9).</summary>
@@ -100,17 +132,42 @@ public sealed partial class VicII : IClockable
     public static readonly (int X, int Y, int Width, int Height) VisibleArea =
         (XToFrameColumn(DisplayWindowLeft40) - 32, DisplayWindowTop25 - 35, 384, 272);
 
-    /// <summary>Converts an X coordinate (0..$1F7, 3.6.3) to a frame buffer column (0..503).</summary>
+    /// <summary>Visible PAL picture inside <see cref="Frame"/> (384 x 272).</summary>
+    public static readonly (int X, int Y, int Width, int Height) PalVisibleArea = VisibleArea;
+
+    /// <summary>
+    /// Visible NTSC (6567R8) picture inside <see cref="Frame"/> (384 x 235): the 320 x 200 display window
+    /// (frame columns 124..443, lines 51..250) sits horizontally centered with 32 px borders and lines 28..262.
+    /// </summary>
+    public static readonly (int X, int Y, int Width, int Height) NtscVisibleArea =
+        (XToFrameColumn(DisplayWindowLeft40, VideoStandard.Ntsc) - 32, DisplayWindowTop25 - 23, 384, 235);
+
+    /// <summary>Converts an X coordinate (0..$1F7, 3.6.3) to a PAL frame buffer column (0..503).</summary>
     public static int XToFrameColumn(int x) => (x - FirstXOfLine + FrameWidth) % FrameWidth;
 
-    /// <summary>Converts a frame buffer column (0..503) to the VIC X coordinate (0..$1F7) of that pixel.</summary>
+    /// <summary>Converts an X coordinate to a frame buffer column for the given video standard.</summary>
+    public static int XToFrameColumn(int x, VideoStandard standard) =>
+        standard == VideoStandard.Ntsc
+            ? (x - NtscFirstXOfLine + 512) & 0x1FF
+            : (x - FirstXOfLine + FrameWidth) % FrameWidth;
+
+    /// <summary>Converts a PAL frame buffer column (0..503) to the VIC X coordinate (0..$1F7) of that pixel.</summary>
     public static int FrameColumnToX(int column) => (column + FirstXOfLine) % FrameWidth;
 
-    /// <summary>Cycle (1..63) in which the pointer (p-) access of each sprite takes place (3.6.3).</summary>
+    /// <summary>Converts a frame buffer column to the VIC X coordinate for the given video standard.</summary>
+    public static int FrameColumnToX(int column, VideoStandard standard) =>
+        standard == VideoStandard.Ntsc
+            ? ((Math.Min(column, 511) + NtscFirstXOfLine) & 0x1FF)
+            : (column + FirstXOfLine) % FrameWidth;
+
+    /// <summary>Cycle (1..63) in which the pointer (p-) access of each sprite takes place on PAL (3.6.3).</summary>
     private static readonly int[] SpritePointerCycle = { 58, 60, 62, 1, 3, 5, 7, 9 };
 
-    /// <summary>First cycle in which BA is asserted for each sprite: three cycles before the first s-access (3.6.3, 3.8.1).</summary>
+    /// <summary>First cycle in which BA is asserted for each sprite on PAL (6569): three cycles before pointer fetch.</summary>
     private static readonly int[] SpriteBaStart = { 55, 57, 59, 61, 63, 2, 4, 6 };
+
+    /// <summary>First cycle in which BA is asserted for each sprite on NTSC (6567R8): pointer fetches at 60,62,64,1,3,5,7,9.</summary>
+    private static readonly int[] NtscSpriteBaStart = { 57, 59, 61, 63, 65, 2, 4, 6 };
 
     private readonly IVicMemory _memory;
 
@@ -177,8 +234,71 @@ public sealed partial class VicII : IClockable
     private bool _fastMode;
     private bool _testBit;
 
-    /// <summary>The rendered frame, <see cref="FrameWidth"/> x <see cref="FrameHeight"/> ARGB pixels.</summary>
-    public uint[] Frame { get; } = new uint[FrameWidth * FrameHeight];
+    // Active video timing standard (PAL 6569/8566 vs NTSC 6567R8/8564)
+    private VideoStandard _standard = VideoStandard.Pal;
+    private int _cyclesPerLine = PalCyclesPerLine;
+    private int _linesPerFrame = PalLinesPerFrame;
+    private int _frameWidth = PalFrameWidth;
+    private int _frameHeight = PalFrameHeight;
+    private int _lastX = PalLastX;
+    private int[] _spriteBaStart = SpriteBaStart;
+
+    /// <summary>
+    /// The rendered frame buffer (<see cref="CurrentFrameWidth"/> x <see cref="CurrentFrameHeight"/> active ARGB pixels,
+    /// backed by <see cref="MaxFrameWidth"/> x <see cref="MaxFrameHeight"/> capacity so switching PAL/NTSC never reallocates).
+    /// </summary>
+    public uint[] Frame { get; } = new uint[MaxFrameWidth * MaxFrameHeight];
+
+    /// <summary>Active video timing standard (PAL 6569 or NTSC 6567R8).</summary>
+    public VideoStandard Standard
+    {
+        get => _standard;
+        set
+        {
+            if (value is not (VideoStandard.Pal or VideoStandard.Ntsc))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            if (_standard == value)
+                return;
+            _standard = value;
+            if (value == VideoStandard.Ntsc)
+            {
+                _cyclesPerLine = NtscCyclesPerLine;
+                _linesPerFrame = NtscLinesPerFrame;
+                _frameWidth = NtscFrameWidth;
+                _frameHeight = NtscFrameHeight;
+                _lastX = NtscLastX;
+                _spriteBaStart = NtscSpriteBaStart;
+            }
+            else
+            {
+                _cyclesPerLine = PalCyclesPerLine;
+                _linesPerFrame = PalLinesPerFrame;
+                _frameWidth = PalFrameWidth;
+                _frameHeight = PalFrameHeight;
+                _lastX = PalLastX;
+                _spriteBaStart = SpriteBaStart;
+            }
+            if (_cycle > _cyclesPerLine)
+                _cycle = _cyclesPerLine;
+            if (_line >= _linesPerFrame)
+            {
+                _line = 0;
+                _raster = 0;
+            }
+        }
+    }
+
+    /// <summary>Cycles per raster line for the active <see cref="Standard"/> (63 PAL, 65 NTSC).</summary>
+    public int CurrentCyclesPerLine => _cyclesPerLine;
+    /// <summary>Raster lines per frame for the active <see cref="Standard"/> (312 PAL, 263 NTSC).</summary>
+    public int CurrentLinesPerFrame => _linesPerFrame;
+    /// <summary>Full raster width in pixels for the active <see cref="Standard"/> (504 PAL, 520 NTSC).</summary>
+    public int CurrentFrameWidth => _frameWidth;
+    /// <summary>Full raster height in pixels for the active <see cref="Standard"/> (312 PAL, 263 NTSC).</summary>
+    public int CurrentFrameHeight => _frameHeight;
+    /// <summary>Visible picture rectangle inside <see cref="Frame"/> for the active <see cref="Standard"/>.</summary>
+    public (int X, int Y, int Width, int Height) CurrentVisibleArea =>
+        _standard == VideoStandard.Ntsc ? NtscVisibleArea : PalVisibleArea;
 
     /// <summary>Raised at the end of the last cycle of line 311.</summary>
     public event Action? FrameCompleted;
@@ -446,7 +566,7 @@ public sealed partial class VicII : IClockable
         if (asserted && !_lightPen && !_lightPenLatched)
         {
             _lightPenLatched = true;
-            int x = FrameColumnToX(_cycle > 0 ? (_cycle - 1) * 8 : 0);
+            int x = FrameColumnToX(_cycle > 0 ? (_cycle - 1) * 8 : 0, _standard);
             _regs[0x13] = (byte)(x >> 1);
             _regs[0x14] = (byte)_raster;
             SetIrq(IrqLightPen);
@@ -462,10 +582,13 @@ public sealed partial class VicII : IClockable
     public void Clock()
     {
         // Advance the position counters.
-        if (_cycle >= CyclesPerLine)
+        int cyclesPerLine = _cyclesPerLine;
+        int linesPerFrame = _linesPerFrame;
+        bool ntsc = _standard == VideoStandard.Ntsc;
+        if (_cycle >= cyclesPerLine)
         {
             _cycle = 1;
-            if (++_line >= LinesPerFrame)
+            if (++_line >= linesPerFrame)
                 _line = 0;
         }
         else
@@ -604,14 +727,37 @@ public sealed partial class VicII : IClockable
                         _sprDisplayMask &= ~(1 << n);
                     }
                 }
-                SpritePointerAccess(0);
+                if (ntsc) Fetch(ecm ? 0x39FF : 0x3FFF);
+                else SpritePointerAccess(0);
                 break;
-            case 59: SpriteDataAccess(0); break;
-            case 60: SpritePointerAccess(1); break;
-            case 61: SpriteDataAccess(1); break;
-            case 62: SpritePointerAccess(2); break;
+            case 59:
+                if (ntsc) Fetch(ecm ? 0x39FF : 0x3FFF);
+                else SpriteDataAccess(0);
+                break;
+            case 60:
+                SpritePointerAccess(ntsc ? 0 : 1);
+                break;
+            case 61:
+                SpriteDataAccess(ntsc ? 0 : 1);
+                break;
+            case 62:
+                SpritePointerAccess(ntsc ? 1 : 2);
+                break;
             case 63:
-                // 3.9 rules 2/3: vertical border flip-flop checked against the top/bottom lines in cycle 63.
+                if (!ntsc)
+                {
+                    // 3.9 rules 2/3: vertical border flip-flop checked against the top/bottom lines in the last cycle.
+                    if (_raster == ((_regs[0x11] & 8) != 0 ? DisplayWindowBottom25 : DisplayWindowBottom24))
+                        _verticalBorder = true;
+                    if (_raster == ((_regs[0x11] & 8) != 0 ? DisplayWindowTop25 : DisplayWindowTop24) && den)
+                        _verticalBorder = false;
+                }
+                SpriteDataAccess(ntsc ? 1 : 2);
+                break;
+            case 64:
+                SpritePointerAccess(2);
+                break;
+            case 65:
                 if (_raster == ((_regs[0x11] & 8) != 0 ? DisplayWindowBottom25 : DisplayWindowBottom24))
                     _verticalBorder = true;
                 if (_raster == ((_regs[0x11] & 8) != 0 ? DisplayWindowTop25 : DisplayWindowTop24) && den)
@@ -622,15 +768,16 @@ public sealed partial class VicII : IClockable
 
         // BA: cycles 12-54 on a bad line (three cycles before the first c-access in 15, until the last in 54)
         // and, for every sprite with DMA on, from three cycles before its pointer fetch until its last s-access
-        // (3.6.3 diagrams; a DMA turned on in cycle 55 pulls BA low in the same cycle for sprite 0).
+        // (3.6.3 diagrams; a DMA turned on in cycle 55 pulls BA low in the same cycle for sprite 0 on PAL).
         bool ba = _badLine && cycle >= 12 && cycle <= 54;
         if (!ba)
         {
+            int[] spriteBaStart = _spriteBaStart;
             for (int n = 0; n < 8; n++)
             {
                 if (!_sprDma[n]) continue;
-                int d = cycle - SpriteBaStart[n];
-                if (d < 0) d += CyclesPerLine;
+                int d = cycle - spriteBaStart[n];
+                if (d < 0) d += cyclesPerLine;
                 if (d < 5) { ba = true; break; }
             }
         }
@@ -655,15 +802,17 @@ public sealed partial class VicII : IClockable
             case 9: SpriteDataAccess(7); break;
             case 10: SpriteDataAccess(7); break;
             case >= 15 and <= 54: MatrixAccess(); break;
-            case 58: SpriteDataAccess(0); break;
-            case 59: SpriteDataAccess(0); break;
-            case 60: SpriteDataAccess(1); break;
-            case 61: SpriteDataAccess(1); break;
-            case 62: SpriteDataAccess(2); break;
-            case 63: SpriteDataAccess(2); break;
+            case 58: if (!ntsc) SpriteDataAccess(0); break;
+            case 59: if (!ntsc) SpriteDataAccess(0); break;
+            case 60: SpriteDataAccess(ntsc ? 0 : 1); break;
+            case 61: SpriteDataAccess(ntsc ? 0 : 1); break;
+            case 62: SpriteDataAccess(ntsc ? 1 : 2); break;
+            case 63: SpriteDataAccess(ntsc ? 1 : 2); break;
+            case 64: SpriteDataAccess(2); break;
+            case 65: SpriteDataAccess(2); break;
         }
 
-        if (cycle == CyclesPerLine && _line == LinesPerFrame - 1)
+        if (cycle == cyclesPerLine && _line == linesPerFrame - 1)
         {
             _frameCount++;
             FrameCompleted?.Invoke();
