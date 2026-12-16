@@ -23,6 +23,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Tedd.Commodore.Hosting\Tedd.Commodore.Hosting.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Video.Sdl\Tedd.Commodore.Video.Sdl.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Audio.Sdl\Tedd.Commodore.Audio.Sdl.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="..\Package.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net11.0;netstandard2.1</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Tedd.Commodore.Video.Avalonia</RootNamespace>
+    <Description>Avalonia UI video sink (WriteableBitmap) and ready-to-use CommodoreView control for Tedd.CommodoreEmulator.</Description>
+    <PackageTags>$(PackageTags);avalonia;video;ui</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Tedd.Commodore.Embedding\Tedd.Commodore.Embedding.csproj" />
+  </ItemGroup>
+
+</Project>

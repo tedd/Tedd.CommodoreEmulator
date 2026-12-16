@@ -1,10 +1,12 @@
 using System;
 using System.Globalization;
 using System.IO;
+using Tedd.Commodore.Audio.Sdl;
 using Tedd.Commodore.Emulator.C128;
 using Tedd.Commodore.Emulator.C64;
 using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Hosting;
+using Tedd.Commodore.Video.Sdl;
 using static SDL2.SDL;
 
 namespace Tedd.Commodore.Sdl;

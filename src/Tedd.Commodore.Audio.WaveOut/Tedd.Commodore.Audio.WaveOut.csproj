@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="..\Package.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net11.0;netstandard2.1</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Tedd.Commodore.Audio.WaveOut</RootNamespace>
+    <Description>Zero-dependency Windows WinMM WaveOut audio output sink (IAudioSink) for Tedd.CommodoreEmulator.</Description>
+    <PackageTags>$(PackageTags);audio;waveout;winmm;windows;sid</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Tedd.Commodore.Embedding\Tedd.Commodore.Embedding.csproj" />
+  </ItemGroup>
+
+</Project>

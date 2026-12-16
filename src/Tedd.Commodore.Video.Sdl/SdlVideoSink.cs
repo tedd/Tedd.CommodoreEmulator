@@ -1,37 +1,33 @@
 using System;
 using System.Threading;
+using Silk.NET.SDL;
+using SdlApi = Silk.NET.SDL.Sdl;
 using Tedd.Commodore.Emulator.Video;
 using Tedd.Commodore.Hosting;
-using static SDL2.SDL;
 
-namespace Tedd.Commodore.Sdl;
+namespace Tedd.Commodore.Video.Sdl;
+
+/// <summary>Raised when an SDL2 video call returns an error.</summary>
+public sealed class SdlVideoException : Exception
+{
+    public SdlVideoException(string operation, string? sdlError = null)
+        : base($"{operation} failed: {sdlError ?? SdlApi.GetApi().GetErrorS()}") { }
+}
 
 /// <summary>
 /// An <see cref="IVideoSink"/> that keeps the latest visible picture (0xAARRGGBB) ready for upload into a streaming
-/// <c>SDL_PIXELFORMAT_ARGB8888</c> texture. The picture is 384 x 272 for the VIC-II and 768 x 272 for the C128's
-/// VDC; the size travels with each frame and <see cref="Width"/>/<see cref="Height"/> follow the front buffer, so
-/// the renderer recreates its texture when <see cref="Acquire"/> reports a size change.
+/// <c>SDL_PIXELFORMAT_ARGB8888</c> texture via Silk.NET.SDL. The picture is 384 x 272 for the VIC-II and 768 x 272
+/// for the C128's VDC; the size travels with each frame and <see cref="Width"/>/<see cref="Height"/> follow the front
+/// buffer, so the renderer recreates its texture when <see cref="Acquire"/> reports a size change.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Threading: the emulation thread calls <see cref="PresentFrame"/> and never touches SDL. The thread that owns the
-/// SDL renderer calls <see cref="UploadTo"/> (or <see cref="Acquire"/> + <see cref="Upload"/>) whenever it wants to
-/// draw. Frames are handed over with a three-buffer swap (back / shared / front) under a short lock, so neither side
-/// ever waits for the other beyond a reference exchange, and the newest complete frame always wins.
-/// </para>
-/// <para>
-/// The pixel layout is a direct copy of the emulator's 0xAARRGGBB words: on a little-endian machine that is the
-/// byte order B, G, R, A that SDL calls ARGB8888, so no per-pixel conversion is needed.
-/// </para>
-/// </remarks>
 public sealed class SdlVideoSink : IVideoSink
 {
     /// <summary>Width of the C64 picture in pixels (384).</summary>
     public static readonly int DefaultWidth = VicII.VisibleArea.Width;
     /// <summary>Height of the picture in pixels (272).</summary>
     public static readonly int DefaultHeight = VicII.VisibleArea.Height;
-    /// <summary>The SDL pixel format the buffers are laid out in.</summary>
-    public static readonly uint PixelFormat = SDL_PIXELFORMAT_ARGB8888;
+    /// <summary>The SDL pixel format the buffers are laid out in (<c>SDL_PIXELFORMAT_ARGB8888</c>).</summary>
+    public static readonly uint PixelFormat = SdlApi.PixelformatArgb8888;
 
     private readonly object _lock = new();
     private uint[] _back = new uint[Vdc8563.FrameWidth * Vdc8563.FrameHeight];
@@ -73,6 +69,9 @@ public sealed class SdlVideoSink : IVideoSink
     /// <inheritdoc />
     public void PresentFrame(in VideoFrame frame)
     {
+        int needed = frame.Width * frame.Height;
+        if (_back.Length < needed)
+            _back = new uint[needed];
         frame.CopyVisible(_back);
         lock (_lock)
         {
@@ -88,8 +87,8 @@ public sealed class SdlVideoSink : IVideoSink
 
     /// <summary>
     /// Moves the newest waiting frame into the front buffer. Returns false when nothing new has arrived since the last
-    /// call; <paramref name="sizeChanged"/> tells whether the picture size differs from the previous front buffer
-    /// (the texture must then be recreated). Call from the rendering thread only.
+    /// call; <paramref name="sizeChanged"/> tells whether the picture size differs from the previous front buffer.
+    /// Call from the rendering thread only.
     /// </summary>
     public bool Acquire(out bool sizeChanged)
     {
@@ -108,20 +107,20 @@ public sealed class SdlVideoSink : IVideoSink
         }
     }
 
-    /// <summary>Uploads the front buffer (whatever <see cref="Acquire"/> last produced) into the texture.</summary>
+    /// <summary>Uploads the front buffer (whatever <see cref="Acquire"/> last produced) into the SDL_Texture pointer.</summary>
     public unsafe void Upload(IntPtr texture)
     {
+        var sdl = SdlApi.GetApi();
         fixed (uint* p = _front)
         {
-            if (SDL_UpdateTexture(texture, IntPtr.Zero, (IntPtr)p, Pitch) != 0)
-                throw new SdlException("SDL_UpdateTexture");
+            if (sdl.UpdateTexture((Texture*)texture, null, p, Pitch) != 0)
+                throw new SdlVideoException("SDL_UpdateTexture", sdl.GetErrorS());
         }
     }
 
     /// <summary>
-    /// Copies the front buffer (the picture last acquired, row-major 0xAARRGGBB, <see cref="Width"/> x
-    /// <see cref="Height"/>) to <paramref name="destination"/>, e.g. for screenshots. Returns false if no frame has
-    /// been acquired yet. Call from the rendering thread.
+    /// Copies the front buffer (row-major 0xAARRGGBB, <see cref="Width"/> x <see cref="Height"/>) to
+    /// <paramref name="destination"/>, e.g. for screenshots. Returns false if no frame has been acquired yet.
     /// </summary>
     public bool CopyFront(Span<uint> destination)
     {
@@ -130,12 +129,13 @@ public sealed class SdlVideoSink : IVideoSink
         return true;
     }
 
-    /// <summary>Creates a streaming texture of the front buffer's current size.</summary>
-    public IntPtr CreateTexture(IntPtr renderer)
+    /// <summary>Creates a streaming SDL_Texture of the front buffer's current size from an SDL_Renderer pointer.</summary>
+    public unsafe IntPtr CreateTexture(IntPtr renderer)
     {
-        var texture = SDL_CreateTexture(renderer, PixelFormat, (int)SDL_TextureAccess.SDL_TEXTUREACCESS_STREAMING, Width, Height);
-        if (texture == IntPtr.Zero)
-            throw new SdlException("SDL_CreateTexture");
-        return texture;
+        var sdl = SdlApi.GetApi();
+        var texture = sdl.CreateTexture((Renderer*)renderer, PixelFormat, (int)TextureAccess.Streaming, Width, Height);
+        if (texture == null)
+            throw new SdlVideoException("SDL_CreateTexture", sdl.GetErrorS());
+        return (IntPtr)texture;
     }
 }

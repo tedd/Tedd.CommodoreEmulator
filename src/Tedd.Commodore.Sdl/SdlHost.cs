@@ -3,10 +3,12 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Tedd.Commodore.Audio.Sdl;
 using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Emulator.Tools;
 using Tedd.Commodore.Emulator.Video;
 using Tedd.Commodore.Hosting;
+using Tedd.Commodore.Video.Sdl;
 using static SDL2.SDL;
 
 namespace Tedd.Commodore.Sdl;

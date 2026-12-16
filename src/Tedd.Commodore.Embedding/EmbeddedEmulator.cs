@@ -45,14 +45,14 @@ public sealed class EmbeddedEmulator : IDisposable
     /// <summary>A Commodore 64 (with a 1541 when <paramref name="roms"/> has the DOS ROM, see <see cref="EmbeddedEmulatorOptions.AttachDrive"/>).</summary>
     public EmbeddedEmulator(RomSet roms, EmbeddedEmulatorOptions? options = null)
         : this(options ?? new EmbeddedEmulatorOptions(),
-            o => new EmulatorSession(roms ?? throw new ArgumentNullException(nameof(roms)), o.SampleRate, o.AttachDrive, o.Bindings))
+            o => new EmulatorSession(roms ?? throw new ArgumentNullException(nameof(roms)), o.AudioSink?.SampleRate ?? o.SampleRate, o.AttachDrive, o.Bindings))
     {
     }
 
     /// <summary>A Commodore 128 (<see cref="EmbeddedEmulatorOptions.Columns80"/> boots it on the 80 column screen).</summary>
     public EmbeddedEmulator(C128RomSet roms, EmbeddedEmulatorOptions? options = null)
         : this(options ?? new EmbeddedEmulatorOptions(),
-            o => new EmulatorSession(roms ?? throw new ArgumentNullException(nameof(roms)), o.SampleRate, o.AttachDrive, o.Bindings, o.Columns80))
+            o => new EmulatorSession(roms ?? throw new ArgumentNullException(nameof(roms)), o.AudioSink?.SampleRate ?? o.SampleRate, o.AttachDrive, o.Bindings, o.Columns80))
     {
     }
 
@@ -66,8 +66,10 @@ public sealed class EmbeddedEmulator : IDisposable
         Session.UseCustomFrequency = options.UseCustomFrequency;
         Video = new VideoOutput();
         Audio = new AudioOutput(Session.SampleRate, options.AudioMaxLatencySeconds, options.AudioPrimeSeconds);
-        Session.Video = Video;
-        Session.Audio = Audio;
+        VideoSink = options.VideoSink ?? Video;
+        AudioSink = options.AudioSink ?? Audio;
+        Session.Video = VideoSink;
+        Session.Audio = AudioSink;
         Session.Command += command => Command?.Invoke(command);
     }
 
@@ -85,11 +87,17 @@ public sealed class EmbeddedEmulator : IDisposable
     /// <summary>The machine model.</summary>
     public MachineModel Model => Session.Model;
 
-    /// <summary>Where the pictures come out.</summary>
+    /// <summary>Where the pictures come out when no custom <see cref="EmbeddedEmulatorOptions.VideoSink"/> was supplied.</summary>
     public VideoOutput Video { get; }
 
-    /// <summary>Where the sound comes out.</summary>
+    /// <summary>Where the sound comes out when no custom <see cref="EmbeddedEmulatorOptions.AudioSink"/> was supplied.</summary>
     public AudioOutput Audio { get; }
+
+    /// <summary>Active video sink attached to <see cref="Session"/>.</summary>
+    public IVideoSink VideoSink { get; }
+
+    /// <summary>Active audio sink attached to <see cref="Session"/>.</summary>
+    public IAudioSink AudioSink { get; }
 
     /// <summary>Sample rate of <see cref="Audio"/> in Hz.</summary>
     public int SampleRate => Session.SampleRate;

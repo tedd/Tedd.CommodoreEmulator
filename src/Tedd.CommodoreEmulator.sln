@@ -29,6 +29,22 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tedd.Commodore.Assembler", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tedd.Commodore.Assembler.Cli", "Tedd.Commodore.Assembler.Cli\Tedd.Commodore.Assembler.Cli.csproj", "{B9D25F31-7C4A-4F60-8B52-3E82F5019C22}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Video.Avalonia", "Tedd.Commodore.Video.Avalonia\Tedd.Commodore.Video.Avalonia.csproj", "{C101A001-1A2B-4C3D-8E4F-5A6B7C8D9E01}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Video.Maui", "Tedd.Commodore.Video.Maui\Tedd.Commodore.Video.Maui.csproj", "{C101A002-1A2B-4C3D-8E4F-5A6B7C8D9E02}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Video.Vulkan", "Tedd.Commodore.Video.Vulkan\Tedd.Commodore.Video.Vulkan.csproj", "{C101A003-1A2B-4C3D-8E4F-5A6B7C8D9E03}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Video.OpenGL", "Tedd.Commodore.Video.OpenGL\Tedd.Commodore.Video.OpenGL.csproj", "{C101A004-1A2B-4C3D-8E4F-5A6B7C8D9E04}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Video.Sdl", "Tedd.Commodore.Video.Sdl\Tedd.Commodore.Video.Sdl.csproj", "{C101A005-1A2B-4C3D-8E4F-5A6B7C8D9E05}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Audio.WaveOut", "Tedd.Commodore.Audio.WaveOut\Tedd.Commodore.Audio.WaveOut.csproj", "{C101B001-1A2B-4C3D-8E4F-5A6B7C8D9F01}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Audio.NAudio", "Tedd.Commodore.Audio.NAudio\Tedd.Commodore.Audio.NAudio.csproj", "{C101B002-1A2B-4C3D-8E4F-5A6B7C8D9F02}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Tedd.Commodore.Audio.Sdl", "Tedd.Commodore.Audio.Sdl\Tedd.Commodore.Audio.Sdl.csproj", "{C101B003-1A2B-4C3D-8E4F-5A6B7C8D9F03}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU

@@ -1,10 +1,18 @@
 # Builds, tests and packs the libraries and CLI tool that are published as NuGet packages:
-#   Tedd.Commodore.Emulator       the emulator core
-#   Tedd.Commodore.Hosting        session, key bindings, video/audio sink contracts
-#   Tedd.Commodore.Embedding      raw frames and PCM for Vulkan, Avalonia and other hosts that draw the picture themselves
-#   Tedd.Commodore.Assembler      modern multi-pass C64 & C128 assembler compiler library
-#   Tedd.Commodore.Assembler.Cli  command-line C64 & C128 assembler compiler (c64asm .NET tool)
-#   Tedd.Commodore.C128Compiler   optimizing C#/Java/C-like compiler library for C128 & C64
+#   Tedd.Commodore.Emulator         the emulator core
+#   Tedd.Commodore.Hosting          session, key bindings, video/audio sink contracts
+#   Tedd.Commodore.Embedding        raw frames, BYO surface sink and PCM for hosts that draw the picture themselves
+#   Tedd.Commodore.Video.Avalonia   Avalonia UI WriteableBitmap video sink and CommodoreView control
+#   Tedd.Commodore.Video.Maui       .NET MAUI GPU-backed WriteableBitmap video sink
+#   Tedd.Commodore.Video.Vulkan     Vulkan (Silk.NET.Vulkan) staging-buffer and image-upload video sink
+#   Tedd.Commodore.Video.OpenGL     OpenGL (Silk.NET.OpenGL) texture upload video sink
+#   Tedd.Commodore.Video.Sdl        SDL2 streaming texture video sink
+#   Tedd.Commodore.Audio.WaveOut    zero-dependency Windows WinMM WaveOut audio sink
+#   Tedd.Commodore.Audio.NAudio     NAudio WASAPI and WaveOutEvent audio sinks
+#   Tedd.Commodore.Audio.Sdl        cross-platform SDL2 audio sink
+#   Tedd.Commodore.Assembler        modern multi-pass C64 & C128 assembler compiler library
+#   Tedd.Commodore.Assembler.Cli    command-line C64 & C128 assembler compiler (c64asm .NET tool)
+#   Tedd.Commodore.C128Compiler     optimizing C#/Java/C-like compiler library for C128 & C64
 #   Tedd.Commodore.C128Compiler.Cli command-line C128 & C64 compiler (c128c .NET tool)
 #
 # Runs on pushes to master, on pull requests, by hand, and from the Deploy workflow (which then attaches the packages
@@ -63,10 +71,18 @@ jobs:
           $version = "$($parts[0]).$($parts[1]).$(git rev-list --count HEAD)"
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Package version $version"
-      # Builds both target frameworks (net11.0, netstandard2.1) of the libraries and the CLI tool.
+      # Builds all target frameworks of the libraries, modular video/audio sinks and CLI tools.
       - name: Build
         run: |
           dotnet build src/Tedd.Commodore.Embedding/Tedd.Commodore.Embedding.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Video.Avalonia/Tedd.Commodore.Video.Avalonia.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Video.Maui/Tedd.Commodore.Video.Maui.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Video.Vulkan/Tedd.Commodore.Video.Vulkan.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Video.OpenGL/Tedd.Commodore.Video.OpenGL.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Video.Sdl/Tedd.Commodore.Video.Sdl.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Audio.WaveOut/Tedd.Commodore.Audio.WaveOut.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Audio.NAudio/Tedd.Commodore.Audio.NAudio.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet build src/Tedd.Commodore.Audio.Sdl/Tedd.Commodore.Audio.Sdl.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
           dotnet build src/Tedd.Commodore.Assembler/Tedd.Commodore.Assembler.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
           dotnet build src/Tedd.Commodore.Assembler.Cli/Tedd.Commodore.Assembler.Cli.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
           dotnet build src/Tedd.Commodore.C128Compiler/Tedd.Commodore.C128Compiler.csproj -c Release -p:Version=${{ steps.version.outputs.version }}
@@ -83,7 +99,7 @@ jobs:
       - name: Pack
         shell: pwsh
         run: |
-          foreach ($project in 'Emulator', 'Hosting', 'Embedding', 'Assembler', 'Assembler.Cli', 'C128Compiler', 'C128Compiler.Cli') {
+          foreach ($project in 'Emulator', 'Hosting', 'Embedding', 'Video.Avalonia', 'Video.Maui', 'Video.Vulkan', 'Video.OpenGL', 'Video.Sdl', 'Audio.WaveOut', 'Audio.NAudio', 'Audio.Sdl', 'Assembler', 'Assembler.Cli', 'C128Compiler', 'C128Compiler.Cli') {
             dotnet pack "src/Tedd.Commodore.$project/Tedd.Commodore.$project.csproj" -c Release --no-build -p:Version=${{ steps.version.outputs.version }} -o artifacts/packages
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

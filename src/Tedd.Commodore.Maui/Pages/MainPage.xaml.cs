@@ -4,8 +4,8 @@ using Tedd.Commodore.Emulator.Machines;
 using Tedd.Commodore.Emulator.Media;
 using Tedd.Commodore.Emulator.Tools;
 using Tedd.Commodore.Hosting;
-using Tedd.Commodore.Maui.Controls;
 using Tedd.Commodore.Maui.Services;
+using Tedd.Commodore.Video.Maui;
 
 namespace Tedd.Commodore.Maui.Pages;
 

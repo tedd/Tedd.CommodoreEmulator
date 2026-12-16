@@ -1,15 +1,23 @@
 # Publishes the libraries to nuget.org when the "deploy" branch is pushed (pushes to master only build, test and
 # pack them, see library.yml):
-#   Tedd.Commodore.Emulator       the emulator core
-#   Tedd.Commodore.Hosting        session, key bindings, video/audio sink contracts
-#   Tedd.Commodore.Embedding      raw frames and PCM for Vulkan, Avalonia and other hosts that draw the picture themselves
-#   Tedd.Commodore.Assembler      modern multi-pass C64 & C128 assembler compiler library
-#   Tedd.Commodore.Assembler.Cli  command-line C64 & C128 assembler compiler (c64asm .NET tool)
-#   Tedd.Commodore.C128Compiler   optimizing C#/Java/C-like compiler library for C128 & C64
+#   Tedd.Commodore.Emulator         the emulator core
+#   Tedd.Commodore.Hosting          session, key bindings, video/audio sink contracts
+#   Tedd.Commodore.Embedding        raw frames, BYO surface sink and PCM for hosts that draw the picture themselves
+#   Tedd.Commodore.Video.Avalonia   Avalonia UI WriteableBitmap video sink and CommodoreView control
+#   Tedd.Commodore.Video.Maui       .NET MAUI GPU-backed WriteableBitmap video sink
+#   Tedd.Commodore.Video.Vulkan     Vulkan (Silk.NET.Vulkan) staging-buffer and image-upload video sink
+#   Tedd.Commodore.Video.OpenGL     OpenGL (Silk.NET.OpenGL) texture upload video sink
+#   Tedd.Commodore.Video.Sdl        SDL2 streaming texture video sink
+#   Tedd.Commodore.Audio.WaveOut    zero-dependency Windows WinMM WaveOut audio sink
+#   Tedd.Commodore.Audio.NAudio     NAudio WASAPI and WaveOutEvent audio sinks
+#   Tedd.Commodore.Audio.Sdl        cross-platform SDL2 audio sink
+#   Tedd.Commodore.Assembler        modern multi-pass C64 & C128 assembler compiler library
+#   Tedd.Commodore.Assembler.Cli    command-line C64 & C128 assembler compiler (c64asm .NET tool)
+#   Tedd.Commodore.C128Compiler     optimizing C#/Java/C-like compiler library for C128 & C64
 #   Tedd.Commodore.C128Compiler.Cli command-line C128 & C64 compiler (c128c .NET tool)
 #
 # NuGet trusted publishing: NuGet/login trades the job's GitHub OIDC token for a short-lived API key, so no key is
-# stored in the repository. The policy on nuget.org (user tedd) names this repository and this file, nuget.yml;
+# stored in the repository. The policy on nuget.org (user tedd) names this repository and this file, nuget-publish.yml;
 # renaming either stops publishing until the policy is changed to match.
 #
 # The packages are built, tested and packed by library.yml, the same way the Deploy workflow builds the ones it
@@ -68,7 +76,14 @@ jobs:
           user: tedd
       # The .snupkg symbol packages next to the .nupkg files go along automatically.
       - name: Push
-        run: dotnet nuget push "packages/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          if [ -z "$NUGET_API_KEY" ]; then
+            echo "NuGet trusted publishing returned no API key." >&2
+            exit 1
+          fi
+          dotnet nuget push "packages/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
       - name: Tag v${{ env.VERSION }}
         run: |
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then

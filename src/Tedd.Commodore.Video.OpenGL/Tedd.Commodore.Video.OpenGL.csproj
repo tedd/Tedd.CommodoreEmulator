@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="..\Package.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net11.0;netstandard2.1</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Tedd.Commodore.Video.OpenGL</RootNamespace>
+    <Description>OpenGL (Silk.NET.OpenGL) video rendering target (IVideoSink) for Tedd.CommodoreEmulator with nearest-neighbor texture creation and fast TexSubImage2D uploads.</Description>
+    <PackageTags>$(PackageTags);opengl;silk.net;video;gpu</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.22.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Tedd.Commodore.Embedding\Tedd.Commodore.Embedding.csproj" />
+  </ItemGroup>
+
+</Project>

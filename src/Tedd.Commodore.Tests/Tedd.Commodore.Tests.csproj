@@ -23,6 +23,14 @@
     <ProjectReference Include="..\Tedd.Commodore.Hosting\Tedd.Commodore.Hosting.csproj" />
     <ProjectReference Include="..\Tedd.Commodore.Unity\Tedd.Commodore.Unity.csproj" />
     <ProjectReference Include="..\Tedd.Commodore.Embedding\Tedd.Commodore.Embedding.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Video.Avalonia\Tedd.Commodore.Video.Avalonia.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Video.Maui\Tedd.Commodore.Video.Maui.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Video.Vulkan\Tedd.Commodore.Video.Vulkan.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Video.OpenGL\Tedd.Commodore.Video.OpenGL.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Video.Sdl\Tedd.Commodore.Video.Sdl.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Audio.WaveOut\Tedd.Commodore.Audio.WaveOut.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Audio.NAudio\Tedd.Commodore.Audio.NAudio.csproj" />
+    <ProjectReference Include="..\Tedd.Commodore.Audio.Sdl\Tedd.Commodore.Audio.Sdl.csproj" />
     <ProjectReference Include="..\Tedd.Commodore.C128Compiler\Tedd.Commodore.C128Compiler.csproj" />
     <ProjectReference Include="..\Tedd.Commodore.C128Compiler.Cli\Tedd.Commodore.C128Compiler.Cli.csproj" />
     <ProjectReference Include="..\Tedd.Commodore.Assembler\Tedd.Commodore.Assembler.csproj" />

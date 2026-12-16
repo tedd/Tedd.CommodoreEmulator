@@ -38,4 +38,19 @@ public sealed class EmbeddedEmulatorOptions
 
     /// <summary>Controls whether custom MHz scales only the active CPU or the whole machine. Default <see cref="ClockScalingMode.CpuOnly"/>.</summary>
     public ClockScalingMode ClockScalingMode { get; set; } = ClockScalingMode.CpuOnly;
+
+    /// <summary>
+    /// Optional modular video sink (for example <see cref="SurfaceVideoSink"/>, <c>AvaloniaVideoSink</c>,
+    /// <c>VulkanVideoSink</c>, <c>OpenGLVideoSink</c>, <c>MauiVideoSink</c>, or a custom <see cref="IVideoSink"/>).
+    /// When null, <see cref="EmbeddedEmulator"/> uses its built-in triple-buffered <see cref="EmbeddedEmulator.Video"/>.
+    /// </summary>
+    public IVideoSink? VideoSink { get; set; }
+
+    /// <summary>
+    /// Optional modular audio sink (for example <c>WaveOutAudioSink</c>, <c>NAudioWasapiAudioSink</c>,
+    /// <c>SdlAudioSink</c>, or a custom <see cref="IAudioSink"/>).
+    /// When set, the session's SID resampler uses <see cref="IAudioSink.SampleRate"/> instead of <see cref="SampleRate"/>.
+    /// When null, <see cref="EmbeddedEmulator"/> uses its built-in pull/push ring buffer <see cref="EmbeddedEmulator.Audio"/>.
+    /// </summary>
+    public IAudioSink? AudioSink { get; set; }
 }
