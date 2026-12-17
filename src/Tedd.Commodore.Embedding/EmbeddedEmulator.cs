@@ -282,7 +282,7 @@ public sealed class EmbeddedEmulator : IDisposable
                 Session.RunFrame();
                 _accumulator -= frameSeconds;
                 frames++;
-                if (wholeTurbo && Stopwatch.GetTimestamp() - sliceStart >= sliceBudgetTicks)
+                if (wholeTurbo && frames >= _maxFramesPerUpdate && Stopwatch.GetTimestamp() - sliceStart >= sliceBudgetTicks)
                     break;
             }
             if (_accumulator >= frameSeconds)
