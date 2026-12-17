@@ -1,6 +1,6 @@
 # Tedd.Commodore.Video.Vulkan
 
-Vulkan (`Silk.NET.Vulkan`) video rendering target (`IVideoSink`) for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator).
+Vulkan (`Silk.NET.Vulkan`) video rendering target (`IVideoSink`) for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore).
 
 ## Quick start
 

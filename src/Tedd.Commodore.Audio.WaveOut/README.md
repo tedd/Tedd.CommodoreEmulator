@@ -1,6 +1,6 @@
 # Tedd.Commodore.Audio.WaveOut
 
-Zero-dependency Windows WinMM (`winmm.dll`) WaveOut audio output sink (`IAudioSink`) for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator).
+Zero-dependency Windows WinMM (`winmm.dll`) WaveOut audio output sink (`IAudioSink`) for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore).
 
 ## Quick start
 

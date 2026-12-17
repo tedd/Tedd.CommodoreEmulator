@@ -1,6 +1,6 @@
 # Tedd.Commodore.Audio.Sdl
 
-Cross-platform SDL2 audio output sink (`IAudioSink`) for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator).
+Cross-platform SDL2 audio output sink (`IAudioSink`) for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore).
 
 ## Quick start
 

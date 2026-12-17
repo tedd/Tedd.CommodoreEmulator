@@ -1,6 +1,6 @@
 # Tedd.Commodore.Video.OpenGL
 
-OpenGL (`Silk.NET.OpenGL`) video rendering target (`IVideoSink`) for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator).
+OpenGL (`Silk.NET.OpenGL`) video rendering target (`IVideoSink`) for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore).
 
 ## Quick start
 

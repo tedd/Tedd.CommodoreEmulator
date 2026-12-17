@@ -1,6 +1,6 @@
 # Tedd.Commodore.Video.Sdl
 
-Cross-platform SDL2 streaming texture video sink (`IVideoSink`) for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator).
+Cross-platform SDL2 streaming texture video sink (`IVideoSink`) for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore).
 
 ## Quick start
 

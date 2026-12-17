@@ -1,6 +1,6 @@
 # Tedd.Commodore.Video.Avalonia
 
-Avalonia UI video rendering target (`IVideoSink`) and ready-to-use `CommodoreView` control for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator).
+Avalonia UI video rendering target (`IVideoSink`) and ready-to-use `CommodoreView` control for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore).
 
 ## Quick start
 

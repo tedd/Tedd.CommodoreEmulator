@@ -1,6 +1,6 @@
 # Tedd.Commodore.Video.Maui
 
-.NET MAUI GPU-backed `WriteableBitmap` video rendering target (`IVideoSink`) for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator), built on `Tedd.WriteableBitmap.Maui`.
+.NET MAUI GPU-backed `WriteableBitmap` video rendering target (`IVideoSink`) for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore), built on `Tedd.WriteableBitmap.Maui`.
 
 ## Quick start
 

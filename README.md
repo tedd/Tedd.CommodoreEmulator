@@ -6,7 +6,7 @@ an SDL2 app and a Unity package. The C128 boots BASIC 7 on both its screens and 
 For your own programs (a Vulkan game, an Avalonia app) it comes as NuGet packages that hand out raw frames and PCM,
 and .NET code can plug into the expansion port as a device that programs on the machine talk to.
 
-Live demo and downloads: https://tedd.no/Tedd.CommodoreEmulator/ (GitHub Pages, also reachable as https://tedd.github.io/Tedd.CommodoreEmulator/; published from the `deploy` branch, see below). Binaries: https://github.com/tedd/Tedd.CommodoreEmulator/releases/latest
+Live demo and downloads: https://tedd.no/Tedd.Commodore/ (GitHub Pages, also reachable as https://tedd.github.io/Tedd.Commodore/; published from the `deploy` branch, see below). Binaries: https://github.com/tedd/Tedd.Commodore/releases/latest
 
 ## What is emulated
 

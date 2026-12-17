@@ -1,6 +1,6 @@
 # Tedd.Commodore.Audio.NAudio
 
-NAudio audio output sinks (`NAudioWasapiAudioSink` and `NAudioWaveOutAudioSink`) implementing `IAudioSink` for [Tedd.CommodoreEmulator](https://github.com/tedd/Tedd.CommodoreEmulator).
+NAudio audio output sinks (`NAudioWasapiAudioSink` and `NAudioWaveOutAudioSink`) implementing `IAudioSink` for [Tedd.Commodore](https://github.com/tedd/Tedd.Commodore).
 
 ## Quick start
 
